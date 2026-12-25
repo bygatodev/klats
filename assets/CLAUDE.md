@@ -46,7 +46,8 @@ Step fields, all optional except `code`:
 | `shell` | `powershell` (5.1), `pwsh`, `cmd`, `bash`, `sh`, `python`, `wsl`, `ssh`, `manual`. Default: powershell on Windows, bash on Linux. On Windows `bash` is Git Bash |
 | `admin = true` | asks for administrator rights (UAC, pkexec, sudo). Not for ssh, wsl, manual |
 | `terminal = true` | separate console window, for programs that need a real terminal (password prompts, menus, full-screen tools). CMD output is not captured there |
-| `cwd` | working folder; `~` and `%NAME%` are expanded. Default: home folder |
+| `cwd` | working folder; `~` and `%NAME%` are expanded. Default: home folder. With `device` or `host` it is a folder there |
+| `device` | name of another device from `devices` in `machine.json` (Linux, NAS, macOS, Android with Termux). The code runs there in its `shell`; leave `shell` out. Addresses and keys are set up by the user and are not shown to you |
 | `host`, `key`, `port` | `ssh`: `user@host`, optional key path and port (Termux on Android listens on 8022); `wsl`: `host` is the distribution |
 | `timeout` | seconds, no limit by default |
 | `may_fail = true` | failure does not stop "Run all" |
@@ -70,7 +71,10 @@ A plain `.ps1`, `.cmd`, `.bat`, `.sh` or `.py` file in `inbox` also works as a o
 - CMD: call `npm`, `yarn` and other batch files with `call`, or the script ends after them. In `for` loops write `%%i`.
 - Asked values arrive as environment variables `KLATS_<ID>`; quote them. Use `secret` for passwords: they are hidden in the output and never written to disk. Never put a password in `code`.
 - The user can answer a program that waits for input, PowerShell `Read-Host` included, but bash hides the text of `read -p`: print the question with `printf` first. End the question with `:` or `?`: Klats then highlights the answer field, which is right under the step's output.
-- `ssh` steps cannot type a password: use a key, or `terminal = true`.
+- For another computer or phone use `device`, not `host`. If the device is not in the list, ask the user to add it: Settings, Devices. Say in `about` which device the step changes.
+- On a device the code has no input and no terminal, so `sudo` cannot ask for a password there: set `terminal = true` for such a step. `KLATS_FILES`, `backup` and `admin` work only on this computer; a device with `shell` = `sh` has no bash features.
+- If the connection is lost, the device stops the step by itself. The report says so: check the state before repeating.
+- `ssh` steps with `host` cannot type a password: use a key, or `terminal = true`.
 - Files for a task, both ways: `files/<id>/`, available as `KLATS_FILES`.
 - Before editing or deleting files, list them in `backup`. For system-wide changes on Windows add a first step with `Checkpoint-Computer` (needs admin and System Protection switched on; Windows makes at most one such point a day by default).
 - Set `danger` honestly when something is deleted, overwritten or switched off.

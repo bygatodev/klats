@@ -31,9 +31,10 @@ impl Settings {
 pub fn write(p: &Path, b: &[u8]) -> Res<()> {
     let e = |e: std::io::Error| format!("Не вдалося записати {}: {e}", p.display());
     if let Some(d) = p.parent() { std::fs::create_dir_all(d).map_err(e)?; }
-    let mut t = p.as_os_str().to_owned(); t.push(".tmp"); let t = PathBuf::from(t);
-    std::fs::write(&t, b).map_err(e)?;
-    std::fs::rename(&t, p).map_err(e)
+    // Власна назва в кожного запису: вікно й міст можуть писати той самий файл водночас.
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let mut t = p.as_os_str().to_owned(); t.push(format!(".{}-{}.tmp", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed))); let t = PathBuf::from(t);
+    let r = std::fs::write(&t, b).and_then(|_| std::fs::rename(&t, p)); if r.is_err() { let _ = std::fs::remove_file(&t); } r.map_err(e)
 }
 impl Store {
     pub fn open(root: &Path) -> Res<Self> {
@@ -41,9 +42,11 @@ impl Store {
         for d in ["inbox", "results/.state", "archive", "library", "files"] { std::fs::create_dir_all(root.join(d)).map_err(|e| format!("Не вдалося створити {}: {e}", root.display()))?; }
         let p = root.join("CLAUDE.md");
         if std::fs::read(&p).ok().as_deref() != Some(PROTOCOL.as_bytes()) { write(&p, PROTOCOL.as_bytes())?; }
-        write(&root.join("machine.json"), serde_json::to_string_pretty(&machine(root)).unwrap_or_default().as_bytes())?;
+        s.describe()?;
         Ok(s)
     }
+    /// Опис комп'ютера й пристроїв для Claude.
+    pub fn describe(&self) -> Res<()> { write(&self.root.join("machine.json"), serde_json::to_string_pretty(&machine(&self.root)).unwrap_or_default().as_bytes()) }
     pub fn dir(&self, p: Place) -> PathBuf { self.root.join(p.dir()) }
     pub fn files(&self, id: &str) -> PathBuf { self.root.join("files").join(id) }
     pub fn copies(&self, id: &str) -> PathBuf { self.root.join("files").join(id).join(".backup") }
@@ -73,7 +76,12 @@ impl Store {
         let n = |i: u32| self.dir(p).join(if i == 1 { format!("{stem}.{ext}") } else { format!("{stem}-{i}.{ext}") });
         let mut i = 1; while n(i).exists() || p == Place::Inbox && (self.result(&id_of(&n(i))).exists() || self.state(&id_of(&n(i))).exists()) { i += 1; } n(i)
     }
-    pub fn put(&self, p: Place, stem: &str, t: &Task) -> Res<PathBuf> { t.check()?; let f = self.free(p, stem, "toml"); write(&f, t.to_toml()?.as_bytes())?; Ok(f) }
+    pub fn put(&self, p: Place, stem: &str, t: &Task) -> Res<PathBuf> {
+        t.check()?; let s = t.to_toml()?;
+        // Спершу займаємо назву: два завдання тієї самої секунди інакше перезаписали б одне одного.
+        let f = loop { let f = self.free(p, stem, "toml"); match std::fs::OpenOptions::new().write(true).create_new(true).open(&f) { Ok(_) => break f, Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {} Err(e) => return Err(format!("Не вдалося записати {}: {e}", f.display())) } };
+        write(&f, s.as_bytes()).inspect_err(|_| { let _ = std::fs::remove_file(&f); })?; Ok(f)
+    }
     /// Копія до іншої теки, з новою назвою за потреби.
     pub fn copy(&self, from: &Path, p: Place, stamp: bool) -> Res<PathBuf> {
         let ext = from.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
@@ -132,5 +140,5 @@ fn os() -> String {
 fn machine(root: &Path) -> serde_json::Value {
     let shells: serde_json::Map<String, serde_json::Value> = Shell::ALL.iter().filter(|s| **s != Shell::Manual).filter_map(|s| Some((s.key().to_string(), program(*s).ok()?.display().to_string().into()))).collect();
     let tools: Vec<&str> = ["git", "docker", "node", "npm", "cargo", "winget", "adb", "ffmpeg", "curl", "7z", "tar", "systemctl", "apt", "dnf", "pacman"].into_iter().filter(|t| find(t).is_some()).collect();
-    serde_json::json!({ "klats": env!("CARGO_PKG_VERSION"), "platform": std::env::consts::OS, "os": os(), "arch": std::env::consts::ARCH, "name": machine_name(), "home": dirs::home_dir(), "root": root, "running_as_admin": crate::elevate::elevated(), "shells": shells, "tools_in_path": tools })
+    serde_json::json!({ "klats": env!("CARGO_PKG_VERSION"), "platform": std::env::consts::OS, "os": os(), "arch": std::env::consts::ARCH, "name": machine_name(), "home": dirs::home_dir(), "root": root, "running_as_admin": crate::elevate::elevated(), "shells": shells, "tools_in_path": tools, "devices": crate::device::list() })
 }

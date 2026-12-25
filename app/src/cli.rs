@@ -11,6 +11,7 @@ const HELP: &str = "Клац: черга команд від Claude
   klats show <id>    показати код
   klats run [<id>]   показати й виконати (без id: найновіше)
   klats watch        чекати нових завдань і питати про кожне
+  klats devices      інші пристрої та зв'язок із ними
   klats path         тека обміну
   klats connect      підключити до Claude Desktop
   klats disconnect   відключити
@@ -36,7 +37,7 @@ fn show(e: &Entry) -> bool {
         Ok(t) => {
             println!("\n\x1b[1m{}\x1b[0m  ({})", plain(&t.title), e.id); if !t.about.is_empty() { println!("{}", plain(&t.about)); }
             for (i, s) in t.steps.iter().enumerate() {
-                println!("\n\x1b[1m{}. {}\x1b[0m  [{}{}{}]", i + 1, plain(&s.title), s.shell.name(), if s.admin { tr(", адміністратор") } else { "" }, if s.host.is_empty() { String::new() } else { format!(", {}", plain(&s.host)) });
+                println!("\n\x1b[1m{}. {}\x1b[0m  [{}{}{}]", i + 1, plain(&s.title), s.shell.name(), if s.admin { tr(", адміністратор") } else { "" }, if !s.device.is_empty() { format!(", {}", plain(&klats_core::device::get(&s.device).map_or_else(|_| s.device.clone(), |d| format!("{} {}", d.name, d.address())))) } else if s.host.is_empty() { String::new() } else { format!(", {}", plain(&s.host)) });
                 if !s.about.is_empty() { println!("{}", plain(&s.about)); }
                 for l in plain(&s.code).trim_matches('\n').lines() { println!("  \x1b[36m│\x1b[0m {l}"); }
                 for r in std::iter::once(s.danger.clone()).filter(|d| !d.is_empty()).chain(klats_core::risk::find(&s.code).into_iter().map(String::from)) { println!("  \x1b[33m{}\x1b[0m", plain(&tf("Увага: {}", &[&msg(&r)]))); }
@@ -109,6 +110,13 @@ pub fn main(a: &[String]) -> i32 {
         "run" => find(a.get(1)).map_or_else(|| { println!("{}", tr("Завдання немає.")); 1 }, |e| go(&st, &e)),
         "connect" => match klats_core::connect::on() { Ok(_) => { println!("{}", tr("Підключено. Повністю перезапустіть Claude Desktop.")); 0 } Err(e) => { eprintln!("{}", msg(&e)); 1 } },
         "disconnect" => match klats_core::connect::off() { Ok(()) => 0, Err(e) => { eprintln!("{}", msg(&e)); 1 } },
+        "devices" => match klats_core::device::load() {
+            Err(e) => { eprintln!("{}", msg(&e)); 1 }
+            Ok(v) => {
+                if v.is_empty() { println!("{}", tr("Пристроїв немає. Їх додають у вікні: Налаштування, Пристрої.")); }
+                for d in v { println!("{:<24} {:<30} {}", d.name, d.address(), match klats_core::device::probe(d.clone()) { Ok(klats_core::device::Found::Ready(d)) => d.system, Ok(_) => tr("Пристрій не прийняв ключ Клаца.").into(), Err(e) => msg(&e) }); } 0
+            }
+        },
         "path" => { println!("{}", st.root.display()); 0 }
         "watch" => {
             println!("{}", tf("Чекаю завдань у {}. Ctrl+C: вийти.", &[&st.root.join("inbox").display()]));

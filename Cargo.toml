@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/core", "crates/ui", "app"]
 exclude = ["vendor/eframe", "crates/setup"]
 [workspace.package]
-version = "0.6.0"
+version = "0.7.0"
 edition = "2021"
 license = "Apache-2.0"
 authors = ["gato"]

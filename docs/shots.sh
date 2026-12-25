@@ -73,6 +73,24 @@ exit 1
 Z
   touch -d '-1 min' "$KLATS_ROOT/inbox/web.toml"
 }
+# Адреси вигадані, з'єднання немає: знімок лише показує вікно.
+device() {
+  if [ "$1" = uk ]; then A="Перевірити диски"; B="Лише читає стан, нічого не змінює."; C="Вільне місце"; D="Стан масиву"; P="Телефон"; else A="Check the disks"; B="Only reads the state, changes nothing."; C="Free space"; D="State of the array"; P="Phone"; fi
+  K="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
+  printf '[{"id":"klats-1","name":"NAS","user":"admin","host":"192.168.1.20","system":"Debian GNU/Linux 12","shell":"bash","key":"%s"},{"id":"klats-2","name":"%s","user":"u0_a231","host":"192.168.1.34","port":8022,"system":"Android, Pixel 4","shell":"bash","key":"%s"}]' "$K" "$P" "$K" > "$KLATS_CONFIG/devices.json"
+  cat > "$KLATS_ROOT/inbox/nas.toml" <<Z
+title = "$A"
+about = "$B"
+[[step]]
+title = "$C"
+device = "NAS"
+code = "df -h /volume1"
+[[step]]
+title = "$D"
+device = "NAS"
+code = "cat /proc/mdstat"
+Z
+}
 for L in en uk; do
   S=; [ $L = uk ] && S=.uk
   start $L 920 600 sound; shot review$S.png
@@ -86,5 +104,7 @@ for L in en uk; do
   [ $L = uk ] && Q='А музика не зупиниться?' || Q='Will my music stop?'
   xdotool type --delay 150 "$Q"; shot ask$S.png 1.2
   start $L 460 600 sound; shot small$S.png
+  start $L 920 600 device; shot device$S.png
+  eval "$(xdotool getwindowgeometry --shell "$(w)")"; xdotool mousemove $((X + 1550)) $((Y + 36)) click 1; sleep .6; xdotool mousemove $((X + 540)) $((Y + $([ $L = uk ] && echo 728 || echo 670))) click 1; away; shot devices$S.png .6
 done
 pkill -x klats; true

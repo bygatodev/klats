@@ -21,14 +21,14 @@ fn tools() -> Value {
         "title": s("Short name in the user's language"), "about": s("What it does and why. For manual steps: what to do by hand"),
         "shell": { "type": "string", "enum": ["powershell", "pwsh", "cmd", "bash", "sh", "python", "wsl", "ssh", "manual"] },
         "code": s("The script. Not needed for manual steps"), "admin": b("Needs administrator rights"), "terminal": b("Open a separate console window"),
-        "cwd": s("Working folder"), "host": s("ssh: user@host; wsl: distribution"), "key": s("ssh: path to the key"), "port": { "type": "integer", "minimum": 0, "maximum": 65535, "description": "ssh: port if not 22 (Termux on Android: 8022)" }, "timeout": { "type": "integer", "minimum": 0, "description": "Seconds, 0 for none" },
+        "cwd": s("Working folder"), "device": s("Name of another device from the devices list in klats_info. The code runs there in its shell (bash or sh). Do not combine with host, key, port"), "host": s("ssh: user@host; wsl: distribution"), "key": s("ssh: path to the key"), "port": { "type": "integer", "minimum": 0, "maximum": 65535, "description": "ssh: port if not 22 (Termux on Android: 8022)" }, "timeout": { "type": "integer", "minimum": 0, "description": "Seconds, 0 for none" },
         "may_fail": b("Failure does not stop the task"), "ok_codes": { "type": "array", "items": { "type": "integer" }, "description": "Extra exit codes that mean success" },
         "danger": s("What can be lost. Fill it honestly when something is deleted, overwritten or switched off"),
         "backup": { "type": "array", "items": { "type": "string" }, "description": "Files or folders to copy before the step so the user can restore them (up to 1 GB)" } } });
     let ask = json!({ "type": "object", "additionalProperties": false, "required": ["id"], "properties": { "id": s("Latin letters; arrives as KLATS_<ID>"), "label": s("Shown to the user"), "kind": { "type": "string", "enum": ["text", "secret", "choice", "file", "folder"] }, "default": s("Default value"), "options": { "type": "array", "items": { "type": "string" } }, "optional": { "type": "boolean" } } });
     let ro = json!({ "readOnlyHint": true, "openWorldHint": false });
     json!([
-        { "name": "klats_info", "title": crate::lang::tr("Клац: про комп'ютер"), "description": "The computer (OS, shells, tools), the task rules, and the tasks now in the queue and the library.", "inputSchema": { "type": "object", "properties": {} }, "annotations": ro },
+        { "name": "klats_info", "title": crate::lang::tr("Клац: про комп'ютер"), "description": "The computer (OS, shells, tools), the user's other devices, the task rules, and the tasks now in the queue and the library.", "inputSchema": { "type": "object", "properties": {} }, "annotations": ro },
         { "name": "klats_send", "title": crate::lang::tr("Клац: покласти завдання"), "description": "Put a task into the user's Klats queue and wait briefly for the result. This does not run anything: the user reviews the code and starts it.", "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false },
           "inputSchema": { "type": "object", "required": ["title", "steps"], "additionalProperties": false, "properties": { "title": s("Shown in the list, in the user's language"), "about": s("One or two sentences: what it does and what it changes"), "steps": { "type": "array", "minItems": 1, "items": step }, "asks": { "type": "array", "items": ask, "description": "Values the user fills in. Use kind secret for passwords" }, "session": b("PowerShell and Bash steps share one console, so variables and cd carry over"), "replace": s("Id of a queued task that this one corrects. It takes its place, so the queue does not fill with outdated versions"), "wait_seconds": wait } } },
         { "name": "klats_result", "title": crate::lang::tr("Клац: результат"), "description": "Status and output of a task. Waits until the user has run or declined it, up to wait_seconds.", "inputSchema": { "type": "object", "required": ["id"], "properties": { "id": id, "wait_seconds": wait, "new_run": b("Ignore the result that is already there and wait until the user runs the task again") } }, "annotations": ro },
@@ -92,14 +92,22 @@ fn result(s: &Store, id: &str, secs: u64, anew: bool) -> Res<String> {
         std::thread::sleep(Duration::from_millis(350));
     }
 }
+/// Назви пристроїв мають бути зі списку людини.
+fn known(t: &mut Task) -> Res<()> {
+    if t.steps.iter().all(|s| s.device.is_empty()) { return Ok(()); }
+    let v = crate::device::load()?;
+    for s in t.steps.iter_mut().filter(|s| !s.device.is_empty()) {
+        match v.iter().find(|d| d.name.to_lowercase() == s.device.to_lowercase()) { Some(d) => s.device = d.name.clone(), None => return Err(format!("There is no device \"{}\". Known devices: {}. The user can add one in Klats: Settings, Devices.", s.device, if v.is_empty() { "none".into() } else { v.iter().map(|d| d.name.as_str()).collect::<Vec<_>>().join(", ") })) }
+    } Ok(())
+}
 fn send(a: &Value) -> Res<String> {
     let mut o = a.as_object().cloned().ok_or("Arguments must be an object.")?;
     let wait = o.remove("wait_seconds").and_then(|v| v.as_u64()).unwrap_or(WAIT);
     let old = o.remove("replace").and_then(|v| v.as_str().map(String::from)).filter(|v| !v.is_empty());
     if let Some(v) = o.remove("steps") { o.insert("step".into(), v); }
     if let Some(v) = o.remove("asks") { o.insert("ask".into(), v); }
-    let t: Task = serde_json::from_value(Value::Object(o)).map_err(|e| format!("The task was not accepted: {e}"))?;
-    t.check().map_err(|e| format!("The task was not accepted: {e}"))?;
+    let mut t: Task = serde_json::from_value(Value::Object(o)).map_err(|e| format!("The task was not accepted: {e}"))?;
+    t.fix(); t.check().map_err(|e| format!("The task was not accepted: {e}"))?; known(&mut t)?;
     let s = store()?;
     // Виправлене завдання стає на місце попереднього. Те, що вже виконується, не чіпаємо.
     let old = match old { None => None, Some(i) => {

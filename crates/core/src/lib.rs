@@ -3,6 +3,7 @@ pub mod backup;
 pub mod bundle;
 pub mod compose;
 pub mod connect;
+pub mod device;
 pub mod elevate;
 pub mod lang;
 pub mod live;

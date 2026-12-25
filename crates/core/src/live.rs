@@ -88,6 +88,7 @@ impl Live {
         if s.shell == Shell::Manual { return Ok(()); }
         // Для SSH в окремому вікні значення стоять у командному рядку, його видно іншим програмам.
         if s.shell == Shell::Ssh && s.terminal && self.task.asks.iter().any(|a| a.kind == Kind::Secret) { return Err("Паролі не можна безпечно передати у SSH в окремому вікні. Приберіть terminal або поле secret.".into()); }
+        let device = if s.device.is_empty() { None } else { Some(crate::device::get(&s.device)?) };
         let files = self.store.files(&self.task.id); let _ = std::fs::create_dir_all(&files);
         let mut env: Vec<(String, String)> = self.task.asks.iter().zip(&self.values).map(|(a, v)| (a.var(), v.clone())).collect();
         env.push(("KLATS_FILES".into(), files.display().to_string()));
@@ -104,7 +105,8 @@ impl Live {
         (r.st, r.exit, r.why, r.secs, r.at, r.t0, r.shared, r.cache.0) = (St::Running, None, String::new(), 0.0, now("%Y-%m-%d %H:%M:%S"), Instant::now(), sh.clone(), u64::MAX);
         (r.quiet, r.said, r.told) = ((0, Instant::now()), u64::MAX, u64::MAX);
         let wake = self.wake.clone();
-        r.ctl = Some(run::start(Job::new(s, &r.code, env), s.admin, self.via, before, session, move |e| {
+        let mut job = Job::new(s, &r.code, env); job.device = device;
+        r.ctl = Some(run::start(job, s.admin, self.via, before, session, move |e| {
             { let mut g = sh.lock().unwrap(); match e { Ev::Out(b) => g.screen.feed(&b), Ev::End(e) => { g.screen.flush(); g.end = Some(e); } } }
             wake();
         }));
@@ -171,7 +173,7 @@ impl Live {
         if !self.question.is_empty() { o += &format!("\n## Question from the user\n\n{}\n", self.question); }
         if !self.note.trim().is_empty() { o += &format!("\n## Note from the user\n\n{}\n", self.note.trim()); }
         for (i, (s, r)) in self.task.steps.iter().zip(&self.runs).enumerate() {
-            o += &format!("\n## Step {}: {}\n\n- shell: {}{}{}\n- status: {}", i + 1, s.title, s.shell.key(), if s.admin { ", admin" } else { "" }, if s.host.is_empty() { String::new() } else { format!(", {}", s.host) }, r.st.key());
+            o += &format!("\n## Step {}: {}\n\n- shell: {}{}{}\n- status: {}", i + 1, s.title, s.shell.key(), if s.admin { ", admin" } else { "" }, if !s.device.is_empty() { format!(", on device {}", s.device) } else if s.host.is_empty() { String::new() } else { format!(", {}", s.host) }, r.st.key());
             if let Some(c) = r.exit { o += &format!(", exit code {c}"); }
             if r.st != St::New && s.shell != Shell::Manual { o += &format!(", {:.1} s, started {}", r.elapsed(), r.at); }
             o.push('\n');

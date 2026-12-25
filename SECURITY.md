@@ -10,10 +10,14 @@
 - The code on the screen is what runs: it is taken from memory, not read from the file again. An administrator step is checked against a SHA-256 fingerprint
 - A changed task file resets the task, locks the button for a moment and shows what changed
 - Hidden and direction-changing characters in the code are shown
+- The list of other devices and the key for them are kept in the settings of Klats, outside the exchange folder. Claude sees only the names and systems, and a task cannot change where a name leads
+- Klats connects only to a device whose key you have confirmed. If another device answers at that address, the code is not sent
+- The device password is typed into SSH itself in a separate window, Klats does not see it
 - Values of secret fields and answers to password prompts are masked in the output and never written to disk. Very short ones, up to three characters, are not masked in the output
 
 ## What it does not protect against
 
+- Whoever can read your files can use the Klats key and enter your devices as you. The key has no password. To take the access away, delete the line that ends with `klats-<computer>` from `~/.ssh/authorized_keys` on the device
 - Code you did not read. The list of dangerous commands is a hint and is easy to bypass
 - What a command does after you start it: it has the same rights as you
 - Secrets that a command prints by itself. The output goes to Claude, so do not run commands that show keys or passwords

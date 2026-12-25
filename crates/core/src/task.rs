@@ -44,6 +44,8 @@ pub struct Step {
     /// Окреме вікно консолі: для програм, яким потрібен справжній термінал.
     #[serde(default, skip_serializing_if = "no")] pub terminal: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")] pub cwd: String,
+    /// Назва пристрою зі списку людини. Код іде туди через SSH, адресу й ключ знає лише Клац.
+    #[serde(default, skip_serializing_if = "String::is_empty")] pub device: String,
     /// ssh: user@host; wsl: назва дистрибутива.
     #[serde(default, skip_serializing_if = "String::is_empty")] pub host: String,
     #[serde(default, skip_serializing_if = "String::is_empty")] pub key: String,
@@ -60,7 +62,7 @@ pub struct Step {
     #[serde(default, skip_serializing_if = "Vec::is_empty")] pub backup: Vec<String>,
     #[serde(default)] pub code: String,
 }
-impl Default for Step { fn default() -> Self { Step { title: String::new(), about: String::new(), shell: Shell::native(), admin: false, terminal: false, cwd: String::new(), host: String::new(), key: String::new(), port: 0, timeout: 0, may_fail: false, ok_codes: vec![], danger: String::new(), backup: vec![], code: String::new() } } }
+impl Default for Step { fn default() -> Self { Step { title: String::new(), about: String::new(), shell: Shell::native(), admin: false, terminal: false, cwd: String::new(), device: String::new(), host: String::new(), key: String::new(), port: 0, timeout: 0, may_fail: false, ok_codes: vec![], danger: String::new(), backup: vec![], code: String::new() } } }
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Task {
@@ -87,7 +89,7 @@ impl Task {
     pub fn parse(id: &str, ext: &str, raw: &[u8]) -> Res<Task> {
         let s = std::str::from_utf8(raw.strip_prefix(b"\xef\xbb\xbf").unwrap_or(raw)).map_err(|_| "Файл не в UTF-8.".to_string())?.replace("\r\n", "\n");
         let mut t = if ext == "toml" { toml::from_str::<Task>(&s).map_err(|e| format!("Помилка у файлі завдання: {e}"))? } else { script(&s, Shell::parse(ext).ok_or("Невідомий тип файлу.")?) };
-        t.id = id.into();
+        t.fix(); t.id = id.into();
         // Розширення входить у відбиток: той самий текст у .cmd і .ps1 робить різне.
         t.hash = crate::hash(&[ext.as_bytes(), b"\0", raw].concat());
         if t.title.trim().is_empty() { t.title = id.into(); }
@@ -96,12 +98,19 @@ impl Task {
         t.check()?;
         Ok(t)
     }
+    /// Крок для пристрою завжди йде через SSH, хоч би як було записано оболонку.
+    pub fn fix(&mut self) { for s in &mut self.steps { s.device = s.device.trim().into(); if !s.device.is_empty() && (matches!(s.shell, Shell::Bash | Shell::Sh) || s.shell == Shell::native()) { s.shell = Shell::Ssh; } } }
     pub fn check(&self) -> Res<()> {
         if self.steps.is_empty() { return Err("У завданні немає жодного кроку.".into()); }
         for (i, s) in self.steps.iter().enumerate() {
             let bad = |m: &str| Err(format!("Крок {}: {m}", i + 1));
             if s.code.trim().is_empty() && s.shell != Shell::Manual { return bad("порожній code."); }
-            if s.shell == Shell::Ssh && (s.host.is_empty() || s.host.starts_with('-') || s.host.contains(char::is_whitespace)) { return bad("для ssh потрібен host, наприклад user@192.168.1.10."); }
+            if !s.device.is_empty() {
+                if s.shell != Shell::Ssh { return bad("на іншому пристрої працюють лише bash і sh."); }
+                if !s.host.is_empty() || !s.key.is_empty() || s.port > 0 { return bad("вкажіть або device, або host: адресу пристрою знає Клац."); }
+            }
+            if s.shell == Shell::Ssh && !s.backup.is_empty() { return bad("backup копіює лише файли цього комп'ютера. Зробіть копію командою."); }
+            if s.shell == Shell::Ssh && s.device.is_empty() && (s.host.is_empty() || s.host.starts_with('-') || s.host.contains(char::is_whitespace)) { return bad("для ssh потрібен device зі списку або host, наприклад user@192.168.1.10."); }
             if s.shell == Shell::Wsl && (s.host.starts_with('-') || s.host.contains(char::is_whitespace)) { return bad("неправильна назва дистрибутива."); }
             if s.admin && matches!(s.shell, Shell::Ssh | Shell::Wsl | Shell::Manual) { return bad("admin тут не діє, використайте sudo в самій команді."); }
             if s.terminal && matches!(s.shell, Shell::Wsl | Shell::Manual) { return bad("terminal для цього типу не підтримується."); }
@@ -143,6 +152,7 @@ mod tests {
         let t = Task::parse("b", "ps1", "\u{feff}# title: Привіт\r\n# admin: yes\r\nGet-Date".as_bytes()).unwrap();
         assert!(t.steps[0].admin && t.title == "Привіт" && t.steps[0].title == "Привіт");
         assert_ne!(Task::parse("b", "cmd", b"dir").unwrap().hash, Task::parse("b", "ps1", b"dir").unwrap().hash);
-        for bad in ["title='x'", "[[step]]\ncode=''", "[[step]]\ncode='x'\ntypo=1", "[[step]]\nshell='ssh'\nhost='-oProxyCommand=x'\ncode='x'", "[[ask]]\nid='a b'\n[[step]]\ncode='x'"] { assert!(Task::parse("c", "toml", bad.as_bytes()).is_err(), "{bad}"); }
+        for s in ["", "shell='bash'\n", "shell='sh'\n", "shell='ssh'\n"] { let t = Task::parse("d", "toml", format!("[[step]]\ndevice=' NAS '\n{s}code='x'").as_bytes()).unwrap(); assert_eq!((t.steps[0].shell, t.steps[0].device.as_str()), (Shell::Ssh, "NAS")); }
+        for bad in ["title='x'", "[[step]]\ncode=''", "[[step]]\ncode='x'\ntypo=1", "[[step]]\nshell='ssh'\nhost='-oProxyCommand=x'\ncode='x'", "[[ask]]\nid='a b'\n[[step]]\ncode='x'", "[[step]]\ndevice='NAS'\nhost='a@b'\ncode='x'", "[[step]]\ndevice='NAS'\nshell='python'\ncode='x'", "[[step]]\ndevice='NAS'\nbackup=['/x']\ncode='x'"] { assert!(Task::parse("c", "toml", bad.as_bytes()).is_err(), "{bad}"); }
     }
 }

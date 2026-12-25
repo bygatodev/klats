@@ -20,13 +20,25 @@ const RULES: &[(&str, &str)] = &[
     (r"\b(docker|podman)\s+(system|volume|image|container)\s+(prune|rm)|\bdrop\s+(table|database)\b", "видаляє дані контейнерів або бази"),
 ];
 fn rules() -> &'static [(Regex, &'static str)] { static R: OnceLock<Vec<(Regex, &'static str)>> = OnceLock::new(); R.get_or_init(|| RULES.iter().map(|(r, t)| (Regex::new(&format!("(?i){r}")).expect("rule"), *t)).collect()) }
+type Seen = std::sync::Arc<(Vec<std::ops::Range<usize>>, Vec<&'static str>)>;
+/// Вікно питає про той самий код у кожному кадрі, а перевірка довгого скрипта триває десятки мілісекунд: пам'ятаємо останні.
+fn seen(code: &str) -> Seen {
+    use std::hash::{BuildHasher, RandomState}; use std::sync::Mutex;
+    static H: OnceLock<RandomState> = OnceLock::new(); static M: Mutex<Vec<((u64, usize), Seen)>> = Mutex::new(vec![]);
+    let k = (H.get_or_init(RandomState::new).hash_one(code), code.len());
+    if let Some(x) = M.lock().unwrap().iter().find(|x| x.0 == k) { return x.1.clone(); }
+    let r: Seen = std::sync::Arc::new((mark(code), list(code)));
+    let mut m = M.lock().unwrap(); if m.len() >= 256 { m.drain(..128); } m.push((k, r.clone())); r
+}
 /// Місця в коді, через які є попередження. Без перекриттів, за порядком.
-pub fn spans(code: &str) -> Vec<std::ops::Range<usize>> {
+pub fn spans(code: &str) -> Vec<std::ops::Range<usize>> { seen(code).0.clone() }
+pub fn find(code: &str) -> Vec<&'static str> { seen(code).1.clone() }
+fn mark(code: &str) -> Vec<std::ops::Range<usize>> {
     let mut v: Vec<_> = rules().iter().flat_map(|(r, _)| r.find_iter(code).map(|m| { let t = m.as_str(); let a = m.start() + (t.len() - t.trim_start().len()); a..m.start() + t.trim_end().len() })).filter(|r| r.start < r.end).collect();
     v.sort_by_key(|r| r.start); let mut o: Vec<std::ops::Range<usize>> = vec![];
     for r in v { match o.last_mut() { Some(l) if r.start <= l.end => l.end = l.end.max(r.end), _ => o.push(r) } } o
 }
-pub fn find(code: &str) -> Vec<&'static str> {
+fn list(code: &str) -> Vec<&'static str> {
     let mut v: Vec<_> = rules().iter().filter(|(r, _)| r.is_match(code)).map(|r| r.1).collect();
     if code.chars().any(hidden) { v.insert(0, "містить приховані символи, код може бути не таким, як здається"); }
     v

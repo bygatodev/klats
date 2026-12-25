@@ -11,6 +11,8 @@
 | ![](docs/danger.png) | ![](docs/answer.png) |
 | **What went wrong and what to do next** | **Ask Claude before you run anything** |
 | ![](docs/failed.png) | ![](docs/ask.png) |
+| **Commands for a NAS or a phone, and the button says where** | **Your devices** |
+| ![](docs/device.png) | ![](docs/devices.png) |
 
 *Klats* (клац) is the Ukrainian word for a click: Claude suggests, your click runs it.
 
@@ -28,13 +30,14 @@ Claude often asks you to paste commands into a terminal and copy the output back
 - Lets you ask Claude about a task before running it, the answer comes to the chat
 - Tells you whether Claude has received the result
 - Runs PowerShell, CMD, Bash, Python, WSL and SSH, one step at a time or all in a row
+- Runs commands on your other devices: Linux computers, a NAS, a Mac, an Android phone with Termux. Nothing is installed there, SSH is enough
 - Asks for administrator rights only for the steps that need them
 - Notices when a program waits for an answer, offers Yes and No, hides passwords
 - Copies files before a step, so you can restore them with one button
 - Lets you edit the code, skip a step or decline the task
 - Keeps history and saves tasks you want to run again
 - Sits next to the clock and tells you about new tasks and finished work
-- Works without a window on Linux servers: `klats list`, `klats run`, `klats watch`
+- Works without a window on Linux servers: `klats list`, `klats run`, `klats watch`, `klats devices`
 
 ## Install
 
@@ -62,13 +65,22 @@ Tested on Windows 11 and in test environments for Linux. If the icon next to the
 
 Then just ask, for example: "Show free disk space through Klats".
 
+## Other devices
+
+1. Turn SSH on the device on. Linux: `sudo apt install openssh-server`. NAS: a switch in its settings. Android: `pkg install openssh`, then `sshd` in Termux, port 8022.
+2. In Klats open **Settings → Add a device**, enter a name and the address, press **Check**.
+3. Type the device password once in the window that opens, or run the copied command on the device. After that Klats logs in with its own key.
+
+Then ask: "Through Klats check the disks on the NAS". The task waits in Klats as usual, and the button says **Run on “NAS”**. If you press **Stop** or the connection is lost, the step stops on the device too. Windows computers are not supported as other devices yet.
+
 ## Security
 
 - Tasks never start by themselves, and there is no setting that allows it
 - The code that runs is the code on the screen. If the task file changes, the button is locked for a moment and the change is shown
 - Hidden characters in the code are made visible
 - Passwords from task fields and password prompts are masked in the output and not written to disk
-- No telemetry, and Klats itself does not go online. Your commands may, and Claude receives their output
+- Klats connects only to the devices you added and checks their keys. Claude does not see their addresses
+- No telemetry. Klats itself connects to nothing except your devices. Your commands may, and Claude receives their output
 
 The list of dangerous commands is a hint, not protection: read the code. More in [SECURITY.md](SECURITY.md).
 

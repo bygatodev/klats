@@ -1,5 +1,16 @@
 # Changes
 
+## 0.7.0
+
+- Other devices: add a Linux computer, NAS, Mac or Android phone with Termux, and Claude can suggest commands for it. The button says where the task runs
+- The device key is confirmed once. If another device answers at the same address, nothing is sent to it
+- Stop, a time limit and a lost connection stop the work on the device too
+- SSH steps report the real reason when a connection fails, and keep the order of output and errors
+- Long scripts no longer slow the window down
+- Tasks sent at the same moment no longer replace one another
+- Leftover temporary folders are cleaned when Klats runs as administrator
+- `cwd` in SSH steps is a folder on the other computer; `backup` is refused there, it only copied local files
+
 ## 0.6.0
 
 - Claude Desktop connects without a restart: Klats opens its extension, you press Install

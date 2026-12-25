@@ -8,7 +8,7 @@ use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Job { pub shell: Shell, pub code: String, pub cwd: String, pub env: Vec<(String, String)>, pub host: String, pub key: String, #[serde(default)] pub port: u16, pub terminal: bool, pub timeout: u64, #[serde(default)] pub sudo: bool, #[serde(default)] pub here: bool }
+pub struct Job { pub shell: Shell, pub code: String, pub cwd: String, pub env: Vec<(String, String)>, pub host: String, pub key: String, #[serde(default)] pub port: u16, pub terminal: bool, pub timeout: u64, #[serde(default)] pub sudo: bool, #[serde(default)] pub here: bool, #[serde(default)] pub device: Option<crate::device::Device> }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum End { Code(i32), Stopped, Timeout, Failed(String) }
 pub enum Ctl { Input(String), Stop }
@@ -18,7 +18,7 @@ pub enum Ev { Out(Vec<u8>), End(End) }
 pub enum Via { Window, Console }
 
 impl Job {
-    pub fn new(s: &Step, code: &str, env: Vec<(String, String)>) -> Self { Job { shell: s.shell, code: code.replace("\r\n", "\n"), cwd: expand(&s.cwd), env, host: s.host.clone(), key: expand(&s.key), port: s.port, terminal: s.terminal, timeout: s.timeout, sudo: false, here: false } }
+    pub fn new(s: &Step, code: &str, env: Vec<(String, String)>) -> Self { Job { shell: s.shell, code: code.replace("\r\n", "\n"), cwd: if s.shell == Shell::Ssh { s.cwd.trim().into() } else { expand(&s.cwd) }, env, host: s.host.clone(), key: expand(&s.key), port: s.port, terminal: s.terminal, timeout: s.timeout, sudo: false, here: false, device: None } }
 }
 /// ~ та %ЗМІННА% у шляхах.
 pub fn expand(p: &str) -> String {
@@ -61,7 +61,8 @@ impl Temp {
 }
 /// Прибирає теки, що лишилися після аварійного закриття.
 pub fn sweep() {
-    for e in std::fs::read_dir(std::env::temp_dir()).into_iter().flatten().flatten() {
+    // Адміністратор у Windows працює в системному Temp, тому дивимося в обидві теки.
+    for e in [std::env::temp_dir(), system("Temp")].iter().take(if cfg!(windows) { 2 } else { 1 }).filter_map(|d| std::fs::read_dir(d).ok()).flatten().flatten() {
         let n = e.file_name().to_string_lossy().into_owned();
         let ours = n.strip_prefix("klats-").is_some_and(|x| x.len() == 32 && x.bytes().all(|c| c.is_ascii_hexdigit()));
         if ours && e.metadata().is_ok_and(|m| m.is_dir() && m.modified().is_ok_and(|t| t.elapsed().is_ok_and(|d| d.as_secs() > 86_400))) { let _ = std::fs::remove_dir_all(e.path()); }
@@ -94,7 +95,7 @@ pub fn program(s: Shell) -> Res<PathBuf> {
         Shell::Manual => Err("Цей крок виконують руками.".into()),
     }
 }
-fn quote(s: &str) -> String { format!("'{}'", s.replace('\'', "'\\''")) }
+pub(crate) fn quote(s: &str) -> String { format!("'{}'", s.replace('\'', "'\\''")) }
 fn exports(j: &Job) -> String { j.env.iter().filter(|(k, _)| k != "KLATS_FILES").map(|(k, v)| format!("export {k}={}\n", quote(v))).collect() }
 /// Дужки змушують bash прочитати весь код до запуску: команди всередині не з'їдять його залишок зі stdin.
 fn remote(j: &Job) -> String { format!("{}{{\n{}\n}} </dev/null\n", exports(j), j.code) }
@@ -123,6 +124,8 @@ pub fn guard_main(pid: i32) {
     let mut s = String::new(); let _ = std::io::stdin().read_to_string(&mut s);
     if s.is_empty() && pid > 1 { unsafe { libc::kill(-pid, libc::SIGTERM); } std::thread::sleep(Duration::from_secs(2)); unsafe { libc::kill(-pid, libc::SIGKILL); } }
 }
+/// Слово, яким обгортка на пристрої позначає початок і кінець коду. Випадкове, бо таке ім'я теки.
+fn mark(t: &Path) -> String { format!("\u{1}{}:", t.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()) }
 /// Команда і текст для її stdin.
 fn command(j: &Job, t: &Path) -> Res<(Command, Option<String>)> {
     let exe = program(j.shell)?;
@@ -145,12 +148,17 @@ fn command(j: &Job, t: &Path) -> Res<(Command, Option<String>)> {
             #[cfg(windows)] { use std::os::windows::process::CommandExt; c.raw_arg("/d /s /c \"\"%KLATS_RUN%\"\""); }
         }
         Shell::Ssh => {
-            let mut a: Vec<String> = vec![if j.terminal { "-t" } else { "-T" }.into(), "-o".into(), "ConnectTimeout=15".into()];
-            if j.port > 0 { a.extend(["-p".into(), j.port.to_string()]); }
-            if !j.key.is_empty() { a.extend(["-i".into(), j.key.clone(), "-o".into(), "IdentitiesOnly=yes".into()]); }
-            if !j.terminal { a.extend(["-o".into(), "BatchMode=yes".into()]); }
-            a.extend(["--".into(), j.host.clone()]);
-            if j.terminal { a.push(format!("bash -c {}", quote(&format!("{}{}", exports(j), j.code)))); } else { a.push("bash -s".into()); stdin = Some(remote(j)); }
+            let sh = j.device.as_ref().map_or("bash", |d| d.sh());
+            let mut a: Vec<String> = if let Some(d) = &j.device { d.ready(t, j.terminal)? } else {
+                let mut a: Vec<String> = vec![if j.terminal { "-t" } else { "-T" }.into()];
+                for o in ["ConnectTimeout=15", "ServerAliveInterval=10", "ServerAliveCountMax=3"] { a.extend(["-o".into(), o.into()]); }
+                if j.port > 0 { a.extend(["-p".into(), j.port.to_string()]); }
+                if !j.key.is_empty() { a.extend(["-i".into(), j.key.clone(), "-o".into(), "IdentitiesOnly=yes".into()]); }
+                if !j.terminal { a.extend(["-o".into(), "BatchMode=yes".into()]); }
+                a.extend(["--".into(), j.host.clone()]); a
+            };
+            if j.terminal { let cd = if j.cwd.is_empty() { String::new() } else if let Some(r) = j.cwd.strip_prefix("~/") { format!("cd \"$HOME\"/{} || exit 1\n", quote(r)) } else if j.cwd == "~" { String::new() } else { format!("cd {} || exit 1\n", quote(&j.cwd)) }; a.push(format!("{sh} -c {}", quote(&format!("{}{cd}{}", exports(j), j.code)))); }
+            else { a.push(format!("{sh} -s")); stdin = Some(crate::device::wrap(sh, &j.code, &exports(j), &j.cwd, &mark(t))); }
             c.args(a);
         }
         Shell::Wsl => { if !j.host.is_empty() { c.args(["-d", &j.host]); } c.args(["-e", "bash", "-s"]); stdin = Some(remote(j)); }
@@ -160,7 +168,7 @@ fn command(j: &Job, t: &Path) -> Res<(Command, Option<String>)> {
     c.env("KLATS_SCRIPT", &file).env("KLATS_LOG", t.join("log.txt"));
     if j.terminal { c.env("PYTHONUTF8", "1").env("WSL_UTF8", "1"); } else { quiet(&mut c); }
     c.envs(j.env.iter().map(|(k, v)| (k, v)));
-    let d = if j.cwd.is_empty() { dirs::home_dir().filter(|d| d.is_dir()).unwrap_or_else(std::env::temp_dir) } else { PathBuf::from(&j.cwd) };
+    let d = if j.cwd.is_empty() || j.shell == Shell::Ssh { dirs::home_dir().filter(|d| d.is_dir()).unwrap_or_else(std::env::temp_dir) } else { PathBuf::from(&j.cwd) };
     if !d.is_dir() { return Err(format!("Немає теки {}", d.display())); }
     c.current_dir(d);
     Ok((c, stdin))
@@ -232,27 +240,51 @@ pub fn local(j: &Job, rx: &Receiver<Ctl>, on: std::sync::Arc<impl Fn(Ev) + Send 
         // Після кінця кроку фоновий процес може й далі писати в канал: тоді його вивід уже не наш.
         let open = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
         let (dt, done) = channel::<()>();
-        { let (on, open) = (on.clone(), open.clone()); std::thread::spawn(move || { let mut b = vec![0u8; 16384]; while let Ok(n) = pr.read(&mut b) { if n == 0 { break; } if open.load(std::sync::atomic::Ordering::SeqCst) { on(Ev::Out(b[..n].to_vec())); } } let _ = dt.send(()); }); }
+        let ssh = j.shell == Shell::Ssh;
+        let marks = std::sync::Arc::new(std::sync::Mutex::new(crate::device::Marks::new(&mark(&t.0))));
+        { let (on, open, marks) = (on.clone(), open.clone(), marks.clone()); std::thread::spawn(move || {
+            let mut b = vec![0u8; 16384];
+            while let Ok(n) = pr.read(&mut b) {
+                if n == 0 { break; }
+                let v = if ssh { marks.lock().unwrap().feed(&b[..n]) } else { b[..n].to_vec() };
+                if !v.is_empty() && open.load(std::sync::atomic::Ordering::SeqCst) { on(Ev::Out(v)); }
+            }
+            let _ = dt.send(());
+        }); }
         // Запис у stdin окремо: велика відповідь не має зупинити цикл нижче.
         let mut pipe = child.stdin.take();
         let (it, ir) = channel::<Vec<u8>>();
-        let once = text.is_some();
-        if let Some(s) = text { let _ = it.send(s.into_bytes()); }
+        // Канал до пристрою лишається відкритим: коли він закриється, пристрій зупинить роботу.
+        let once = text.is_some() && !ssh; let mut it = Some(it); let mut past: Option<Instant> = None;
+        if let (Some(s), Some(it)) = (text, &it) { let _ = it.send(s.into_bytes()); }
         std::thread::spawn(move || { while let Ok(b) = ir.recv() { let Some(p) = &mut pipe else { break }; if p.write_all(&b).and_then(|_| p.flush()).is_err() || once { break; } } drop(pipe); });
         let t0 = Instant::now();
         let mut gone = false;
         let end = loop {
             match rx.recv_timeout(Duration::from_millis(40)) {
                 Ok(Ctl::Stop) => { tree.kill(&mut child); break End::Stopped; }
-                Ok(Ctl::Input(s)) => { let _ = it.send(format!("{s}{}", if cfg!(windows) { "\r\n" } else { "\n" }).into_bytes()); }
+                Ok(Ctl::Input(_)) if ssh => {}
+                Ok(Ctl::Input(s)) => if let Some(it) = &it { let _ = it.send(format!("{s}{}", if cfg!(windows) { "\r\n" } else { "\n" }).into_bytes()); }
                 Err(RecvTimeoutError::Disconnected) if !gone => gone = true,
                 Err(RecvTimeoutError::Disconnected) => std::thread::sleep(Duration::from_millis(40)),
                 Err(_) => {}
             }
+            // Код на пристрої закінчився. Програма, яку він лишив працювати, не тримає крок.
+            if ssh && past.is_none() && marks.lock().unwrap().code.is_some() { past = Some(Instant::now()); it = None; }
+            if past.is_some_and(|t| t.elapsed() > Duration::from_millis(1500)) { tree.kill(&mut child); break End::Code(0); }
             match child.try_wait() { Ok(Some(s)) => break End::Code(code(s)), Ok(None) => {} Err(e) => break End::Failed(e.to_string()) }
-            if j.timeout > 0 && t0.elapsed().as_secs() >= j.timeout { tree.kill(&mut child); break End::Timeout; }
+            if j.timeout > 0 && past.is_none() && t0.elapsed().as_secs() >= j.timeout { tree.kill(&mut child); break End::Timeout; }
         };
         let _ = done.recv_timeout(Duration::from_millis(1500));
+        let end = if ssh {
+            let mut m = marks.lock().unwrap(); let v = m.rest(); if !v.is_empty() { on(Ev::Out(v)); }
+            match (end, m.code) {
+                (End::Code(_), Some(c)) => End::Code(c),
+                (End::Code(_), None) => { let s = String::from_utf8_lossy(&m.early).trim().to_string(); if !m.begun && !s.is_empty() { on(Ev::Out(format!("{s}\n").into_bytes())); }
+                    End::Failed(if m.begun { "Зв'язок із пристроєм обірвався посеред роботи. Крок на ньому зупиняється сам, але перевірте, що встигло зробитися.".into() } else { crate::device::explain(&s).unwrap_or("Не вдалося почати роботу на пристрої.").into() }) }
+                (e, _) => e,
+            }
+        } else { end };
         open.store(false, std::sync::atomic::Ordering::SeqCst);
         Ok(end)
     })();
@@ -280,6 +312,22 @@ fn transcript(b: &[u8]) -> Vec<u8> {
     if l.first().is_some_and(star) { if let Some(i) = l[1..].iter().position(star) { a = i + 2; } }
     if z > a && star(&l[z - 1]) { if let Some(i) = l[a..z - 1].iter().rposition(star) { z = a + i; } }
     l[a..z].iter().map(|x| format!("{x}\n")).collect::<String>().into_bytes()
+}
+/// Вікно термінала Linux, яке виконає цей файл.
+#[cfg(unix)]
+fn console(f: &Path) -> Res<Command> {
+    let list: &[(&str, &[&str])] = &[("gnome-terminal", &["--wait", "--"]), ("konsole", &["--nofork", "-e"]), ("xfce4-terminal", &["--disable-server", "-x"]), ("kitty", &[]), ("alacritty", &["-e"]), ("foot", &[]), ("x-terminal-emulator", &["-e"]), ("xterm", &["-e"])];
+    let (p, a) = list.iter().find_map(|(n, a)| Some((find(n)?, a))).ok_or("Не знайдено програми термінала.")?;
+    let mut w = Command::new(p); clean(&mut w); w.args(*a).arg("/bin/sh").arg(f).stdout(Stdio::null()).stderr(Stdio::null()).stdin(Stdio::null()); Ok(w)
+}
+/// Програма в окремому вікні, без запису виводу. Чекає, доки вікно закриється.
+pub(crate) fn window(exe: PathBuf, args: Vec<String>, t: &Path) -> Res<()> {
+    #[cfg(windows)] let mut w = { use std::os::windows::process::CommandExt; let _ = t; let mut w = Command::new(exe); clean(&mut w); w.args(args).creation_flags(0x10); w };
+    #[cfg(unix)] let mut w = {
+        let line = std::iter::once(exe.display().to_string()).chain(args).map(|a| quote(&a)).collect::<Vec<_>>().join(" "); let f = t.join("window.sh");
+        std::fs::write(&f, format!("{line} && exit 0\nprintf '\\n[%s] ' '{}'; read _\n", tr("Enter, щоб закрити"))).map_err(|e| e.to_string())?; console(&f)?
+    };
+    w.status().map(|_| ()).map_err(|e| format!("Не вдалося відкрити консоль: {e}"))
 }
 /// Окреме вікно консолі. Вивід PowerShell і програм Linux записується, CMD ні.
 fn terminal(j: &Job, t: &Path, rx: &Receiver<Ctl>, on: &(impl Fn(Ev) + ?Sized)) -> Res<End> {
@@ -321,9 +369,7 @@ fn terminal(j: &Job, t: &Path, rx: &Receiver<Ctl>, on: &(impl Fn(Ev) + ?Sized)) 
         let close = format!("printf '\\n[%s] ' '{}'; read _\n", tr("Enter, щоб закрити"));
         std::fs::write(&f, format!("{env}{cd}{run}\nrc=$?\n{}echo $rc > {}\n", if j.here { "" } else { close.as_str() }, quote(&t.join("rc").to_string_lossy()))).map_err(|e| e.to_string())?;
         if j.here { let mut w = Command::new("/bin/sh"); w.arg(&f); w } else {
-        let list: &[(&str, &[&str])] = &[("gnome-terminal", &["--wait", "--"]), ("konsole", &["--nofork", "-e"]), ("xfce4-terminal", &["--disable-server", "-x"]), ("kitty", &[]), ("alacritty", &["-e"]), ("foot", &[]), ("x-terminal-emulator", &["-e"]), ("xterm", &["-e"])];
-        let (p, a) = list.iter().find_map(|(n, a)| Some((find(n)?, a))).ok_or("Не знайдено програми термінала.")?;
-        let mut w = Command::new(p); clean(&mut w); w.args(*a).arg("/bin/sh").arg(&f).process_group(0).stdout(Stdio::null()).stderr(Stdio::null()).stdin(Stdio::null()); w
+        let mut w = console(&f)?; w.process_group(0); w
         }
     };
     if !j.here { on(Ev::Out(tr("[крок виконується в окремому вікні]\n").into())); }
