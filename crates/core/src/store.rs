@@ -98,10 +98,20 @@ impl Store {
         Ok(d)
     }
     /// Видаляє завдання з історії разом із підсумками. Вкладення у files не чіпає.
-    pub fn forget(&self, e: &Entry, p: Place) -> Res<()> {
+    pub fn forget(&self, e: &Entry, p: Place) -> Res<()> { self.forget_all(std::slice::from_ref(e), p).pop().map_or(Ok(()), Err) }
+    /// Видаляє багато завдань за один перегляд теки. Повертає помилки; решту видалено.
+    pub fn forget_all(&self, v: &[Entry], p: Place) -> Vec<String> {
+        let (mut bad, mut gone) = (vec![], std::collections::HashSet::new());
+        for e in v { match self.drop_one(e, p) { Ok(()) => { gone.insert(e.id.as_str()); } Err(m) => bad.push(m) } }
+        if p == Place::Archive { for f in std::fs::read_dir(self.root.join("results")).into_iter().flatten().flatten() {
+            let n = f.file_name().to_string_lossy().into_owned();
+            if n.strip_suffix(".log").and_then(|r| r.rsplit_once('.')).is_some_and(|(id, i)| !i.is_empty() && i.bytes().all(|c| c.is_ascii_digit()) && gone.contains(id)) { let _ = std::fs::remove_file(f.path()); }
+        } }
+        bad
+    }
+    fn drop_one(&self, e: &Entry, p: Place) -> Res<()> {
         std::fs::remove_file(&e.file).map_err(|e| e.to_string())?;
-        if p == Place::Archive { let _ = std::fs::remove_dir_all(self.copies(&e.id)); for f in [self.result(&e.id), self.state(&e.id), self.seen(&e.id), self.root.join("results").join(format!("{}.prev.md", e.id))] { let _ = std::fs::remove_file(f); }
-            for f in std::fs::read_dir(self.root.join("results")).into_iter().flatten().flatten() { if f.file_name().to_string_lossy().strip_prefix(&format!("{}.", e.id)).and_then(|r| r.strip_suffix(".log")).is_some_and(|n| n.chars().all(|c| c.is_ascii_digit())) { let _ = std::fs::remove_file(f.path()); } } }
+        if p == Place::Archive { let _ = std::fs::remove_dir_all(self.copies(&e.id)); for f in [self.result(&e.id), self.state(&e.id), self.seen(&e.id), self.root.join("results").join(format!("{}.prev.md", e.id))] { let _ = std::fs::remove_file(f); } }
         Ok(())
     }
 }

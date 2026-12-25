@@ -2,7 +2,7 @@
 use egui::*;
 use klats_core::{compose, lang::{self, msg, tf, tr}, live::{Live, St, Wake}, run::Via, store::{config_dir, now, Cache, Entry, Place, Settings, Store}, task::{Ask, Kind, Shell, Step, Task}, want::Want};
 use klats_ui::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{atomic::{AtomicBool, AtomicU64, Ordering::SeqCst}, mpsc::{channel, Receiver, Sender}, Arc, Mutex, Weak};
 use std::time::{Duration, Instant, SystemTime};
@@ -66,7 +66,7 @@ enum Pick { Ask(Spot, usize, PathBuf), Root(PathBuf) }
 
 pub struct App {
     set: Settings, store: Result<Store, String>, lists: Arc<Mutex<Lists>>, kick: Sender<()>, seen: u64, view: View, tab: usize, sel: Option<Spot>,
-    open: HashMap<Spot, Open>, draft: Draft, msg: Option<(bool, String, Instant)>, picked: (Sender<Pick>, Receiver<Pick>), known: Option<Vec<String>>, closing: bool, erase: Option<Spot>, wake: Wake, peek: bool, all: Arc<Mutex<Vec<Weak<Mutex<Live>>>>>, ends: u64, quit: bool, find: String, aim: bool, guide: bool, prefill: HashMap<String, Vec<String>>, auto: bool, unseen: Vec<String>,
+    open: HashMap<Spot, Open>, draft: Draft, msg: Option<(bool, String, Instant)>, picked: (Sender<Pick>, Receiver<Pick>), known: Option<Vec<String>>, closing: bool, erase: Option<Spot>, wake: Wake, peek: bool, all: Arc<Mutex<Vec<Weak<Mutex<Live>>>>>, ends: u64, quit: bool, find: String, aim: bool, guide: bool, prefill: HashMap<String, Vec<String>>, auto: bool, unseen: Vec<String>, marks: HashSet<String>, wipe: bool, asked: Option<SystemTime>,
 }
 fn watch(root: PathBuf, lists: Arc<Mutex<Lists>>, ctx: Context) -> Sender<()> {
     let (tx, rx) = channel();
@@ -145,7 +145,7 @@ fn text(ui: &mut Ui, s: &str, f: FontId, col: Color32) { ui.add(Label::new(RichT
 impl App {
     pub fn new(cc: &eframe::CreationContext, set: Settings) -> Self {
         // Claude Desktop інколи стирає свій файл налаштувань під час оновлення: повертаємо запис.
-        if set.claude { std::thread::spawn(|| { let _ = klats_core::connect::on(); }); }
+        if set.claude { std::thread::spawn(|| { let _ = klats_core::connect::keep(); }); }
         setup(&cc.egui_ctx); cc.egui_ctx.set_zoom_factor(set.zoom); std::thread::spawn(klats_core::run::sweep);
         let lists: Arc<Mutex<Lists>> = Default::default(); let ctx = cc.egui_ctx.clone();
         let store = Store::open(&set.root);
@@ -159,13 +159,14 @@ impl App {
         let all: Arc<Mutex<Vec<Weak<Mutex<Live>>>>> = Default::default(); drive(all.clone(), ctx.clone());
         #[cfg(windows)] let auto = crate::win::autostart();
         #[cfg(not(windows))] let auto = crate::lin::autostart();
-        App { all, ends: 0, quit: false, find: String::new(), aim: false, guide: false, prefill: HashMap::new(), auto, unseen: vec![], kick: watch(set.root.clone(), lists.clone(), cc.egui_ctx.clone()), store, set, lists, seen: 0, view: View::Task, tab: 0, sel: None, open: HashMap::new(), draft: Draft::default(), msg: None, picked: channel(), known: None, closing: false, erase: None, peek: false, wake: Arc::new(move || ctx.request_repaint()) }
+        App { all, ends: 0, quit: false, find: String::new(), aim: false, guide: false, prefill: HashMap::new(), auto, unseen: vec![], marks: HashSet::new(), wipe: false, asked: None, kick: watch(set.root.clone(), lists.clone(), cc.egui_ctx.clone()), store, set, lists, seen: 0, view: View::Task, tab: 0, sel: None, open: HashMap::new(), draft: Draft::default(), msg: None, picked: channel(), known: None, closing: false, erase: None, peek: false, wake: Arc::new(move || ctx.request_repaint()) }
     }
     fn say(&mut self, bad: bool, s: impl Into<String>) { self.msg = Some((bad, s.into(), Instant::now())); }
     fn check<T>(&mut self, r: Result<T, String>) -> Option<T> { match r { Ok(v) => Some(v), Err(e) => { self.say(true, msg(&e)); None } } }
     fn busy(&self) -> bool { self.open.values().any(|o| o.live.lock().unwrap().running()) }
     fn add(&mut self, k: Spot, o: Open) { self.all.lock().unwrap().push(Arc::downgrade(&o.live)); self.open.insert(k, o); }
-    fn select(&mut self, k: Spot) { if k.0 == 0 { self.tab = 0; if let Some(o) = self.open.get_mut(&k) { o.turn = Some(Instant::now()); } } self.sel = Some(k); self.view = View::Task; self.erase = None; self.peek = false; }
+    fn select(&mut self, k: Spot) { if k.0 == 0 { self.tab = 0; if let Some(o) = self.open.get_mut(&k) { o.turn = Some(Instant::now()); } } self.unmark(); self.sel = Some(k); self.view = View::Task; self.erase = None; self.peek = false; }
+    fn unmark(&mut self) { self.marks.clear(); self.wipe = false; }
 
     /// Приймає новий вміст теки. Те, що на екрані, саме не перемикається: інакше натиснути можна було б не на те завдання.
     fn sync(&mut self, ctx: &Context) {
@@ -245,7 +246,7 @@ impl App {
             if q.clicked() {
                 self.tab = i; if narrow { self.peek = true; } else if !self.set.list { self.set.list = true; }
                 // Перше завдання вкладки одразу на екрані.
-                self.sel = self.lists.lock().unwrap().v[i].first().map(|e| (i as u8, e.id.clone())); self.view = View::Task; self.erase = None;
+                self.sel = self.lists.lock().unwrap().v[i].first().map(|e| (i as u8, e.id.clone())); self.view = View::Task; self.erase = None; self.unmark();
             }
         }
         if let Some((0, i)) = &self.sel { if self.view == View::Task { self.unseen.retain(|u| u != i); } }
@@ -269,25 +270,40 @@ impl App {
             if !f.is_empty() { list.retain(|e| e.id.to_lowercase().contains(&f) || e.task.as_ref().is_ok_and(|t| t.title.to_lowercase().contains(&f) || t.about.to_lowercase().contains(&f) || t.steps.iter().any(|s| s.title.to_lowercase().contains(&f) || s.code.to_lowercase().contains(&f)))); if list.is_empty() { para(ui, k.0.min + vec2(6.0, 6.0), k.0.width() - 12.0, tr("Нічого не знайдено."), font(12.5), DIM); return; } }
         }
         if list.is_empty() { para(ui, k.0.min + vec2(6.0, 6.0), k.0.width() - 12.0, [tr("Нових завдань немає."), tr("Збережіть завдання значком закладки, щоб запускати його ще раз."), tr("Тут будуть завершені й відхилені завдання.")][self.tab], font(12.5), DIM); return; }
+        if self.tab == 2 {
+            // Виділення всієї історії: одна кнопка, дії з'являються праворуч.
+            let z = k.top(28.0); k.top(6.0); let all = list.iter().all(|e| self.marks.contains(&e.id));
+            let s = if all { tr("Зняти виділення").to_string() } else if self.find.trim().is_empty() { tf("Виділити всі ({})", &[&list.len()]) } else { tf("Виділити знайдені ({})", &[&list.len()]) };
+            let key = !all && self.view == View::Task && ui.ctx().memory(|m| m.focused().is_none()) && chord(ui.ctx(), Key::A);
+            if button_z(ui, z, &s, Look::Plain, true, 12.5) || key { self.wipe = false; if all { self.marks.clear(); } else { self.marks.extend(list.iter().map(|e| e.id.clone())); self.view = View::Task; self.peek = false; } }
+        }
+        let marking = self.tab == 2 && !self.marks.is_empty();
         let mut c = ui.new_child(UiBuilder::new().max_rect(k.0).id_salt("side")); let mut pick = None;
         c.spacing_mut().item_spacing.y = 2.0;
         ScrollArea::vertical().id_salt(("list", self.tab)).auto_shrink([false, false]).show_rows(&mut c, 30.0, list.len(), |ui, rows| for e in &list[rows] {
             let key = (self.tab as u8, e.id.clone());
             let (r, q) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
-            let on = self.view == View::Task && self.sel.as_ref() == Some(&key);
+            let on = if marking { self.marks.contains(&e.id) } else { self.view == View::Task && self.sel.as_ref() == Some(&key) };
             if on || q.hovered() { ui.painter().rect_filled(r, 7.0, if on { SOFT } else { RAISED }); }
             if q.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
             let (s, col) = match (&e.task, self.open.get(&key)) { (Err(_), _) => (tr("Помилка у файлі"), RED), (_, Some(o)) if self.tab == 0 => state(&o.live.lock().unwrap()), _ => ("", OFF) };
             let mut z = Cut(r.shrink2(vec2(8.0, 0.0)));
             if self.tab == 0 { dot(ui, z.left(8.0).center(), col); z.left(7.0); }
+            if marking {
+                let b = Rect::from_center_size(z.left(14.0).center(), Vec2::splat(14.0)); z.left(7.0);
+                if on { ui.painter().rect_filled(b, 4.0, GREEN); ui.painter().line(vec![b.min + vec2(3.5, 7.5), b.min + vec2(6.0, 10.0), b.min + vec2(10.5, 4.5)], Stroke::new(1.8_f32, BG)); }
+                else { ui.painter().rect_stroke(b, 4.0, Stroke::new(1.0_f32, OFF), StrokeKind::Inside); }
+            }
             let t = brief(e.time); if !t.is_empty() { let w = line(ui, z.0, &t, font(11.0), OFF, Align::Max); z.right(w + 6.0); }
             let name = e.task.as_ref().map_or(&e.id, |t| &t.title);
             let new = self.tab == 0 && self.unseen.contains(&e.id);
             line(ui, z.0, name, if new { bold(13.0) } else { font(13.0) }, if new { GREEN } else { TEXT }, Align::Min);
             let q = q.on_hover_text(if s.is_empty() { format!("{name}\n{}", ago(e.time)) } else { format!("{name}\n{s}, {}", ago(e.time)) });
-            if q.clicked() { pick = Some(key); }
+            if q.clicked() {
+                if self.tab == 2 && (marking || ui.input(|i| i.modifiers.command)) { self.wipe = false; if !self.marks.remove(&e.id) { self.marks.insert(e.id.clone()); } self.view = View::Task; } else { pick = Some(key); }
+            }
         });
-        if ui.ctx().memory(|m| m.focused().is_none()) && self.view == View::Task {
+        if !marking && ui.ctx().memory(|m| m.focused().is_none()) && self.view == View::Task {
             let d = ui.input(|i| i.key_pressed(Key::ArrowDown) as i32 - i.key_pressed(Key::ArrowUp) as i32);
             if d != 0 { let at = list.iter().position(|e| self.sel.as_ref() == Some(&(self.tab as u8, e.id.clone()))).map_or(0, |i| (i as i32 + d).clamp(0, list.len() as i32 - 1) as usize); pick = Some((self.tab as u8, list[at].id.clone())); }
         }
@@ -342,11 +358,12 @@ impl App {
         text(ui, tr("Прямий зв'язок із Claude"), font(13.0), DIM);
         ui.horizontal_wrapped(|ui| {
             if !self.set.claude { if btn(ui, tr("Підключити до Claude Desktop"), Look::Plain, true) { self.connect(); } }
-            else if btn(ui, tr("Відключити від Claude Desktop"), Look::Ghost, true) { let r = klats_core::connect::off(); if self.check(r).is_some() { self.set.claude = false; self.guide = false; let r = self.set.save(); self.check(r); } }
+            else if btn(ui, tr("Відключити від Claude Desktop"), Look::Ghost, true) { let ext = klats_core::connect::ext(); let r = klats_core::connect::off(); if self.check(r).is_some() { if ext { self.say(false, tr("Щоб прибрати Клац повністю, видаліть розширення Klats у налаштуваннях Claude.")); } self.asked = None; self.set.claude = false; self.guide = false; let r = self.set.save(); self.check(r); } }
+            if self.set.claude && self.asked.is_none() && !self.guide && btn(ui, tr("Підключити знову"), Look::Ghost, true) { self.connect(); }
             if btn(ui, tr("Команда для Claude Code"), Look::Ghost, true) { if let Ok(p) = std::env::current_exe() { ui.ctx().copy_text(format!("claude mcp add --scope user klats -- \"{}\" --mcp", p.display())); self.say(false, tr("Команду скопійовано. Виконайте її в терміналі.")); } }
             if btn(ui, tr("Для інших програм"), Look::Ghost, true) { let r = klats_core::connect::config(); if let Some(t) = self.check(r) { ui.ctx().copy_text(t); self.say(false, tr("Налаштування MCP скопійовано. Вставте їх у файл налаштувань своєї програми.")); } }
         });
-        if self.guide { text(ui, tr("Підключено. Щоб Claude побачив Клац, повністю закрийте Claude Desktop через його значок біля годинника, відкрийте знову й почніть новий чат."), font(12.5), GOLD); }
+        self.steps(ui);
         text(ui, tr("Claude сам кластиме завдання в чергу й бачитиме результат. Запускаєте їх, як і раніше, лише ви."), font(12.5), DIM);
         ui.add_space(8.0);
         let mut save = false;
@@ -376,12 +393,27 @@ impl App {
             for (s, d) in [(tr("Менше"), -0.1), (tr("Більше"), 0.1)] { if btn(ui, s, Look::Ghost, true) { self.set.zoom = ((self.set.zoom + d) * 10.0).round().clamp(7.0, 20.0) / 10.0; ui.ctx().set_zoom_factor(self.set.zoom); let r = self.set.save(); self.check(r); } }
         });
         ui.add_space(16.0);
-        text(ui, &tf("Клавіші: Ctrl+Enter виконати, Ctrl+V вставити команду, Ctrl+F пошук, стрілки вгору й вниз гортають завдання, Esc назад.\n\nКлац {}, by gato", &[&env!("CARGO_PKG_VERSION")]), font(12.0), DIM);
+        text(ui, &tf("Клавіші: Ctrl+Enter виконати, Ctrl+V вставити команду, Ctrl+F пошук, Ctrl+A виділити всю історію, стрілки вгору й вниз гортають завдання, Esc назад.\n\nКлац {}, by gato", &[&env!("CARGO_PKG_VERSION")]), font(12.0), DIM);
         ui.add_space(8.0);
         if btn(ui, tr("Готово"), Look::Plain, true) { self.view = View::Task; }
     }
-    /// Записує Клац у налаштування Claude Desktop.
+    /// Коли Claude відповів після натискання «Підключити».
+    fn met(&self) -> bool { let t = std::fs::metadata(config_dir().join("claude-ext")).and_then(|m| m.modified()).ok(); self.asked.is_some_and(|a| t.is_some_and(|t| t >= a)) }
+    /// Що лишилося зробити, щоб Claude побачив Клац.
+    fn steps(&mut self, ui: &mut Ui) {
+        if self.asked.is_some() {
+            if self.met() { self.asked = None; self.guide = false; self.set.claude = true; let r = self.set.save(); self.check(r); std::thread::spawn(|| { let _ = klats_core::connect::keep(); }); self.say(false, tr("Готово: Claude на зв'язку.")); return; }
+            text(ui, tr("У Claude відкрилося вікно розширення Klats. Натисніть там Install. Перезапускати нічого не треба, тут усе зміниться само."), font(12.5), GOLD);
+            if btn(ui, tr("Вікна немає, підключити через перезапуск"), Look::Ghost, true) { self.asked = None; self.by_file(); }
+            ui.ctx().request_repaint_after(Duration::from_millis(700));
+        } else if self.guide { text(ui, tr("Підключено. Один раз повністю закрийте Claude Desktop через його значок біля годинника й відкрийте знову. Після оновлень Клаца цього вже не треба."), font(12.5), GOLD); }
+    }
+    /// Спершу розширення: Claude ставить його без перезапуску. Якщо система його не відкриває, запис у налаштуваннях.
     fn connect(&mut self) {
+        self.view = View::Settings;
+        match klats_core::connect::bundle() { Ok(Some(p)) => { self.asked = Some(SystemTime::now()); self.guide = false; explore(&p); } _ => self.by_file() }
+    }
+    fn by_file(&mut self) {
         let r = klats_core::connect::on();
         if self.check(r).is_some() { self.set.claude = true; self.guide = true; let r = self.set.save(); self.check(r); self.view = View::Settings; }
     }
@@ -397,7 +429,7 @@ impl App {
         let last = std::fs::metadata(config_dir().join("claude-seen")).and_then(|m| m.modified()).ok();
         let (say, col) = if !self.set.claude { (tr("Підключіть Claude один раз, і його завдання з'являтимуться тут самі. Ви бачите код і запускаєте його кнопкою.").to_string(), DIM) }
             else if let Some(t) = last { (tf("Claude підключено, був на зв'язку {}. Попросіть його в чаті щось зробити через Клац.", &[&ago(t)]), DIM) }
-            else { (tr("Claude ще не озивався. Повністю закрийте Claude Desktop через його значок біля годинника, відкрийте знову й почніть новий чат.").to_string(), GOLD) };
+            else { (tr("Claude ще не озивався. Повністю закрийте Claude Desktop через його значок біля годинника й відкрийте знову.").to_string(), GOLD) };
         para(ui, pos2(o.x - w / 2.0, o.y + 70.0), w, &say, font(13.0), col);
         ui.ctx().request_repaint_after(Duration::from_secs(2));
         let z = columns(Rect::from_min_size(pos2(o.x - w / 2.0, o.y + 128.0), vec2(w, 30.0)), 2, 8.0);
@@ -405,6 +437,35 @@ impl App {
         if button_z(ui, z[1], tr("Вставити команду"), Look::Plain, true, 12.5) { self.paste_clip(); }
     }
 
+    /// Дії з кількома виділеними завданнями історії.
+    fn bulk(&mut self, ui: &mut Ui) {
+        let v: Vec<Entry> = self.lists.lock().unwrap().v[2].iter().filter(|e| self.marks.contains(&e.id)).cloned().collect();
+        if v.is_empty() { self.unmark(); return; }
+        let Ok(st) = self.store.clone() else { return };
+        text(ui, &tf("Виділено завдань: {}", &[&v.len()]), bold(16.0), TEXT);
+        text(ui, tr("Клацніть завдання в списку, щоб додати його або прибрати."), font(12.5), DIM);
+        ui.add_space(8.0);
+        if self.wipe {
+            text(ui, tr("Видалити їх разом із результатами й копіями файлів? Повернути не вийде."), font(13.5), GOLD); ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                if btn(ui, tr("Так, видалити"), Look::Bad, true) {
+                    let bad = st.forget_all(&v, Place::Archive); for e in &v { self.open.remove(&(2, e.id.clone())); }
+                    self.unmark(); self.sel = None; let _ = self.kick.send(());
+                    match bad.first() { None => self.say(false, tf("Видалено завдань: {}", &[&v.len()])), Some(m) => self.say(true, tf("Не вдалося видалити: {}. {}", &[&bad.len(), &msg(m)])) }
+                }
+                if btn(ui, tr("Не видаляти"), Look::Plain, true) { self.wipe = false; }
+            });
+            return;
+        }
+        ui.horizontal_wrapped(|ui| {
+            if btn(ui, tr("Копіювати підсумки"), Look::Main, true) {
+                let t: Vec<String> = v.iter().map(|e| std::fs::read_to_string(st.result(&e.id)).unwrap_or_else(|_| format!("# {}\n\n- status: not-run\n", e.task.as_ref().map_or(&e.id, |t| &t.title)))).collect();
+                ui.ctx().copy_text(t.join("\n\n---\n\n")); self.say(false, tr("Підсумки скопійовано. Їх можна вставити в чат або файл."));
+            }
+            if btn(ui, tr("Видалити"), Look::Plain, true) { self.wipe = true; }
+            if btn(ui, tr("Зняти виділення"), Look::Ghost, true) { self.unmark(); }
+        });
+    }
     fn task(&mut self, ui: &mut Ui, k: Spot) {
         let Some(e) = self.entry(&k) else { text(ui, tr("Відкриваю…"), font(14.0), DIM); return };
         let Ok(st) = self.store.clone() else { return };
@@ -652,7 +713,7 @@ impl eframe::App for App {
                 let t = ctx.input(|i| i.events.iter().find_map(|e| if let Event::Paste(t) = e { Some(t.clone()) } else { None }));
                 if let (Some(t), true) = (t, self.view == View::Task) { self.paste(t); }
                 if chord(ctx, Key::F) { self.aim = true; if full.width() < 600.0 { self.peek = true; } else { self.set.list = true; } }
-                if ctx.input(|i| i.key_pressed(Key::Escape)) { self.view = View::Task; self.peek = false; }
+                if ctx.input(|i| i.key_pressed(Key::Escape)) { if self.view == View::Task { self.unmark(); } self.view = View::Task; self.peek = false; }
             }
             self.bar(ui);
             let mut k = Cut(full.shrink(1.0)); k.top(BAR - 1.0);
@@ -663,7 +724,7 @@ impl eframe::App for App {
             let mut b = ui.new_child(UiBuilder::new().max_rect(body).id_salt("body")); b.set_clip_rect(k.0);
             b.spacing_mut().item_spacing = vec2(6.0, 5.0);
             if let Err(e) = &self.store { text(&mut b, &msg(e), font(14.0), RED); if self.view != View::Settings { self.view = View::Settings; } }
-            match self.view { View::Compose => self.compose(&mut b), View::Settings => { ScrollArea::vertical().id_salt("set").auto_shrink([false, false]).show(&mut b, |ui| self.settings(ui)); }, View::Task => match self.sel.clone() { Some(s) => self.task(&mut b, s), None => self.empty(&mut b, body) } }
+            match self.view { View::Compose => self.compose(&mut b), View::Settings => { ScrollArea::vertical().id_salt("set").auto_shrink([false, false]).show(&mut b, |ui| self.settings(ui)); }, View::Task if self.tab == 2 && !self.marks.is_empty() => self.bulk(&mut b), View::Task => match self.sel.clone() { Some(s) => self.task(&mut b, s), None => self.empty(&mut b, body) } }
             }
             let body = k.0;
             if let Some((bad, s, t)) = &self.msg {

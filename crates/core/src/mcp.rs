@@ -150,7 +150,7 @@ fn answer(m: &Value) -> Option<Value> {
         "initialize" => {
             hello();
             let v = m["params"]["protocolVersion"].as_str().filter(|v| ["2024-11-05", "2025-03-26", "2025-06-18"].contains(v)).unwrap_or("2025-06-18");
-            ok(json!({ "protocolVersion": v, "capabilities": { "tools": {} }, "serverInfo": { "name": "klats", "title": crate::lang::tr("Клац"), "version": env!("CARGO_PKG_VERSION") }, "instructions": ABOUT }))
+            ok(json!({ "protocolVersion": v, "capabilities": { "tools": { "listChanged": true } }, "serverInfo": { "name": "klats", "title": crate::lang::tr("Клац"), "version": env!("CARGO_PKG_VERSION") }, "instructions": ABOUT }))
         }
         "ping" => ok(json!({})),
         "tools/list" => ok(json!({ "tools": tools() })),
@@ -158,16 +158,43 @@ fn answer(m: &Value) -> Option<Value> {
         x => Some(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": format!("Unknown method {x}") } })),
     }
 }
-/// Працює, доки Claude тримає канал відкритим. Кожен запит окремо: довге очікування не затримує решту.
-pub fn main() {
+type Stamp = Option<(std::time::SystemTime, u64)>;
+fn stamp(p: &Path) -> Stamp { let m = std::fs::metadata(p).ok()?; Some((m.modified().ok()?, m.len())) }
+/// Клац оновили, а Claude досі тримає старий міст: на запит відповідає новий файл, тож перезапускати Claude не треба.
+fn fresh(me: &Path, l: &str) -> Option<Value> {
+    use std::process::{Command, Stdio};
+    let mut c = Command::new(me).arg("--mcp-one").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let r = c.stdin.take().unwrap().write_all(l.as_bytes()); let o = c.wait_with_output().ok()?;
+    r.ok()?; serde_json::from_slice(&o.stdout).ok()
+}
+/// Один запит зі stdin, одна відповідь.
+pub fn one() {
     crate::lang::set(&Settings::load().lang);
-    let out = Arc::new(Mutex::new(std::io::stdout())); let mut jobs: Vec<std::thread::JoinHandle<()>> = vec![];
+    let mut s = String::new(); let _ = std::io::Read::read_to_string(&mut std::io::stdin(), &mut s);
+    if let Some(r) = serde_json::from_str(s.trim()).ok().and_then(|m| answer(&m)) { print!("{r}"); }
+}
+/// Працює, доки Claude тримає канал відкритим. Кожен запит окремо: довге очікування не затримує решту.
+pub fn main(ext: bool) {
+    crate::lang::set(&Settings::load().lang);
+    // Шлях запам'ятовуємо одразу: під час оновлення запущений файл перейменовують.
+    let me = std::env::current_exe().unwrap_or_default(); let born = stamp(&me);
+    let out = Arc::new(Mutex::new(std::io::stdout()));
+    { let (o, me) = (out.clone(), me.clone()); std::thread::spawn(move || { let mut was = born; loop {
+        std::thread::sleep(Duration::from_secs(3));
+        let s = stamp(&me); if s.is_some() && s != was { was = s; let mut o = o.lock().unwrap(); if o.write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n").and_then(|_| o.flush()).is_err() { return; } }
+    } }); } let mut jobs: Vec<std::thread::JoinHandle<()>> = vec![];
     for l in std::io::stdin().lock().lines() {
         let Ok(l) = l else { break };
         if l.trim().is_empty() { continue; }
         let o = out.clone();
         let say = move |v: Value| { let mut o = o.lock().unwrap(); let _ = o.write_all(format!("{v}\n").as_bytes()); let _ = o.flush(); };
-        match serde_json::from_str::<Value>(l.trim_start_matches('\u{feff}')) { Ok(m) => { jobs.retain(|j| !j.is_finished()); jobs.push(std::thread::spawn(move || if let Some(r) = answer(&m) { say(r); })); } Err(e) => say(json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": e.to_string() } })) }
+        match serde_json::from_str::<Value>(l.trim_start_matches('\u{feff}')) { Ok(m) => {
+            let (kind, asks) = (m["method"].as_str().unwrap_or("").to_string(), m.get("id").is_some_and(|i| !i.is_null()));
+            if ext && kind == "initialize" { let _ = crate::store::write(&config_dir().join("claude-ext"), b""); }
+            let new = asks && kind.starts_with("tools/") && stamp(&me).is_some_and(|s| Some(s) != born); let me = me.clone();
+            jobs.retain(|j| !j.is_finished());
+            jobs.push(std::thread::spawn(move || if let Some(r) = new.then(|| fresh(&me, &l)).flatten().or_else(|| answer(&m)) { say(r); }));
+        } Err(e) => say(json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": e.to_string() } })) }
     }
     // Короткі відповіді встигають піти, довгих очікувань ніхто вже не чекає.
     let t = Instant::now(); while t.elapsed() < Duration::from_secs(2) && jobs.iter().any(|j| !j.is_finished()) { std::thread::sleep(Duration::from_millis(20)); }

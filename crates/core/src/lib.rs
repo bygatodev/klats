@@ -1,5 +1,6 @@
 //! Ядро Клаца: формат завдань, запуск команд, результати. Без вікон.
 pub mod backup;
+pub mod bundle;
 pub mod compose;
 pub mod connect;
 pub mod elevate;

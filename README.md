@@ -52,7 +52,7 @@ Tested on Windows 11 and in test environments for Linux. If the icon next to the
 
 ## Connect Claude
 
-**Claude Desktop.** Press **Connect Claude** in Klats, quit Claude Desktop from its icon next to the clock, open it again and start a new chat. Klats adds one entry to Claude's settings file and keeps a copy of that file.
+**Claude Desktop.** Press **Connect Claude** in Klats, then **Install** in the Claude window that opens. If Claude cannot open extensions, Klats adds one entry to its settings file, keeps a copy of that file and asks you to restart Claude once. After Klats updates Claude does not need a restart.
 
 **Claude Code.** Settings → **Command for Claude Code** copies a command, run it in a terminal.
 

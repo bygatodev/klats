@@ -1,5 +1,12 @@
 # Changes
 
+## 0.6.0
+
+- Claude Desktop connects without a restart: Klats opens its extension, you press Install
+- After a Klats update Claude keeps working with the new version by itself
+- Select the whole history with one button or Ctrl+A, then copy or delete it
+- A program that redraws the screen leaves only its last frame in the report
+
 ## 0.5.0
 
 First public version.

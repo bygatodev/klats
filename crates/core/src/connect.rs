@@ -47,6 +47,13 @@ fn bridge() -> Res<PathBuf> {
     if p.exists() { std::fs::rename(&p, d.join(format!("{}.old", crate::random()?))).map_err(|e| format!("Не вдалося оновити зв'язок із Claude: {e}"))?; }
     write(&p, &b)?; Ok(p)
 }
+/// Claude запускав міст як розширення: запис у файлі налаштувань уже зайвий, інструменти були б подвоєні.
+pub fn ext() -> bool { config_dir().join("claude-ext").is_file() }
+/// Розширення для відкритого Claude Desktop, якщо система знає, чим його відкрити.
+pub fn bundle() -> Res<Option<PathBuf>> { if places().is_empty() || !crate::bundle::opens() { return Ok(None); } crate::bundle::make(&bridge()?.display().to_string()).map(Some) }
+fn drop_entry() -> Res<()> { let mut r = Ok(()); for d in places() { if d.join(FILE).is_file() { if let Err(e) = put(&d, None) { r = Err(e); } } } r }
+/// Після оновлення Клаца: свіжий міст і лише один спосіб зв'язку.
+pub fn keep() -> Res<()> { if ext() { bridge()?; drop_entry() } else { on().map(|_| ()) } }
 /// true: щось записано, Claude Desktop треба перезапустити.
 pub fn on() -> Res<bool> {
     let v = places(); if v.is_empty() { return Err("Claude Desktop на цьому комп'ютері не знайдено.".into()); }
@@ -57,7 +64,7 @@ pub fn on() -> Res<bool> {
 }
 /// Налаштування для інших програм, які розуміють MCP.
 pub fn config() -> Res<String> { let e = bridge()?.display().to_string(); serde_json::to_string_pretty(&json!({ "mcpServers": { "klats": { "command": e, "args": ["--mcp"] } } })).map_err(|e| e.to_string()) }
-pub fn off() -> Res<()> { let mut r = Ok(()); for d in places() { if d.join(FILE).is_file() { if let Err(e) = put(&d, None) { r = Err(e); } } } r }
+pub fn off() -> Res<()> { let _ = std::fs::remove_file(config_dir().join("claude-ext")); drop_entry() }
 #[cfg(test)]
 mod tests {
     use super::*;

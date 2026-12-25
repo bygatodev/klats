@@ -262,6 +262,14 @@ pub(crate) fn code(s: std::process::ExitStatus) -> i32 {
     #[cfg(unix)] { use std::os::unix::process::ExitStatusExt; if let Some(n) = s.signal() { return 128 + n; } }
     s.code().unwrap_or(-1)
 }
+/// Програма, що перемальовує екран: у звіт іде початок і останній кадр, а не всі підряд.
+fn last_frame(b: Vec<u8>) -> Vec<u8> {
+    const HOME: [&[u8]; 4] = [b"\x1b[H", b"\x1b[1;1H", b"\x1b[2J", b"\x1b[3J"];
+    let at: Vec<usize> = (0..b.len()).filter(|i| b[*i] == 0x1b && HOME.iter().any(|h| b[*i..].starts_with(h))).collect();
+    // Порожні проміжки: ESC[H ESC[2J поспіль це один кадр.
+    let (Some(a), Some(z)) = (at.first(), at.last()) else { return b }; if a == z { return b; }
+    let mut o = b[..*a].to_vec(); if !o.is_empty() && !o.ends_with(b"\n") { o.push(b'\n'); } o.extend(&b[*z..]); o
+}
 /// Прибирає шапку й кінець, які Start-Transcript додає навколо виводу.
 #[cfg_attr(unix, allow(dead_code))]
 fn transcript(b: &[u8]) -> Vec<u8> {
@@ -328,7 +336,7 @@ fn terminal(j: &Job, t: &Path, rx: &Receiver<Ctl>, on: &(impl Fn(Ev) + ?Sized)) 
         if j.timeout > 0 && t0.elapsed().as_secs() >= j.timeout { tree.kill(&mut child); break End::Timeout; }
     };
     if cfg!(unix) && matches!(end, End::Code(_)) { end = match std::fs::read_to_string(t.join("rc")).ok().and_then(|s| s.trim().parse().ok()) { Some(n) => End::Code(n), None => End::Failed("Вікно консолі закрили до кінця роботи.".into()) }; }
-    match std::fs::read(&log) { Ok(b) => on(Ev::Out(if cfg!(unix) { b.split_inclusive(|c| *c == b'\n').filter(|l| !l.starts_with(b"Script started on ") && !l.starts_with(b"Script done on ")).collect::<Vec<_>>().concat() } else { transcript(&b) })), Err(_) => on(Ev::Out(tr("[вивід лишився у вікні консолі, його не записано]\n").into())) }
+    match std::fs::read(&log) { Ok(b) => on(Ev::Out(last_frame(if cfg!(unix) { b.split_inclusive(|c| *c == b'\n').filter(|l| !l.starts_with(b"Script started on ") && !l.starts_with(b"Script done on ")).collect::<Vec<_>>().concat() } else { transcript(&b) }))), Err(_) => on(Ev::Out(tr("[вивід лишився у вікні консолі, його не записано]\n").into())) }
     Ok(end)
 }
 #[cfg(test)]
@@ -354,6 +362,11 @@ mod tests {
         let t = Instant::now(); assert_eq!(go(Shell::Bash, "sleep 9 & echo ok", None, None, 0), (End::Code(0), "ok\n".into())); assert!(t.elapsed().as_secs() < 5);
         assert_eq!(go(Shell::Python, "import os\nprint(os.environ['KLATS_X'][:3])", None, None, 0), (End::Code(0), "a'б\n".into()));
         assert!(matches!(go(Shell::Cmd, "dir", None, None, 0).0, End::Failed(_)));
+    }
+    #[test]
+    fn frames() {
+        let f = |s: &str| String::from_utf8(last_frame(s.as_bytes().to_vec())).unwrap();
+        assert_eq!(f("a\nb\n"), "a\nb\n"); assert_eq!(f("a\n\x1b[Hодин\n\x1b[Hдва\n\x1b[Hтри\nкінець\n"), "a\n\x1b[Hтри\nкінець\n"); assert_eq!(f("a\x1b[H\x1b[2Jb"), "a\n\x1b[2Jb");
     }
     #[test]
     fn transcript_frame() {

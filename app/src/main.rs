@@ -11,7 +11,8 @@ use klats_core::{lang::{self, tf, tr}, store::{config_dir, Settings}};
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|a| a == "--helper") { klats_core::elevate::helper_main(&args[1..]); return; }
-    if args.first().is_some_and(|a| a == "--mcp") { klats_core::mcp::main(); return; }
+    if args.first().is_some_and(|a| a == "--mcp") { klats_core::mcp::main(args.iter().any(|a| a == "--ext")); return; }
+    if args.first().is_some_and(|a| a == "--mcp-one") { klats_core::mcp::one(); return; }
     #[cfg(unix)]
     if let [a, b] = args.as_slice() { if a == "--guard" { if let Ok(p) = b.parse() { klats_core::run::guard_main(p); } return; } }
     klats_core::moved::run();
