@@ -1,0 +1,33 @@
+# Запуск кнопкою: Actions → Release → Run workflow. Збирає чернетку випуску, її бачить лише автор.
+# Мітка vX.Y.Z з'являється сама, коли автор публікує чернетку.
+name: Release
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  draft:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: |
+          sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64
+          rustup toolchain install stable --profile minimal --target x86_64-pc-windows-gnu,x86_64-unknown-linux-gnu
+          python3 -m venv "$HOME/zig" && "$HOME/zig/bin/pip" install cargo-zigbuild==0.25.1 ziglang==0.17.1
+          echo "$HOME/zig/bin" >> "$GITHUB_PATH"
+      - run: cargo test --locked --workspace
+      - run: bash build.sh
+      - name: Release files
+        run: |
+          V="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          python3 tools/release.py "v$V"
+          echo "V=$V" >> "$GITHUB_ENV"
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd out
+          gh release create "v$V" --draft --target "$GITHUB_SHA" --title "Klats $V" --notes-file notes.md \
+            klats-setup.exe klats.deb klats-linux.tar.gz SHA256SUMS.txt

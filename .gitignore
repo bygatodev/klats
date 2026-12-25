@@ -1,0 +1,7 @@
+target/
+out/
+*.exe
+*.deb
+*.key
+*.pfx
+__pycache__/

@@ -1,0 +1,688 @@
+//! Вікно: зліва черга, справа завдання з кодом, кнопками й живим виводом.
+use egui::*;
+use klats_core::{compose, lang::{self, msg, tf, tr}, live::{Live, St, Wake}, run::Via, store::{config_dir, now, Cache, Entry, Place, Settings, Store}, task::{Ask, Kind, Shell, Step, Task}, want::Want};
+use klats_ui::*;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{atomic::{AtomicBool, AtomicU64, Ordering::SeqCst}, mpsc::{channel, Receiver, Sender}, Arc, Mutex, Weak};
+use std::time::{Duration, Instant, SystemTime};
+
+const SIDE: f32 = 206.0;
+const BAR: f32 = 36.0;
+const CODE: Color32 = c(16, 17, 19);
+const OUT: Color32 = c(205, 209, 214);
+const PLACES: [(Place, &str); 3] = [(Place::Inbox, "Черга"), (Place::Library, "Збережені"), (Place::Archive, "Історія")];
+
+pub fn word(s: St) -> &'static str { match s { St::New => tr("Не запускали"), St::Running => tr("Виконується"), St::Ok => tr("Готово"), St::Failed => tr("Помилка"), St::Stopped => tr("Зупинено"), St::Timeout => tr("Вичерпано час"), St::Error => tr("Не запустилося"), St::Skipped => tr("Пропущено") } }
+fn color(s: St) -> Color32 { match s { St::New => OFF, St::Running => BLUE, St::Ok => GREEN, St::Skipped => DIM, St::Stopped | St::Timeout => GOLD, _ => RED } }
+fn state(l: &Live) -> (&'static str, Color32) { match l.status() { "ok" => (tr("Готово"), GREEN), "running" => (tr("Виконується"), BLUE), "question" => (tr("Питання до Claude"), BLUE), "declined" => (tr("Відхилено"), GOLD), "not-run" => (tr("Чекає на вас"), LIGHT), "partial" => (tr("Виконано частково"), GOLD), "stopped" => (tr("Зупинено"), GOLD), "timeout" => (tr("Вичерпано час"), GOLD), _ => (tr("Помилка"), RED) } }
+fn ago(t: SystemTime) -> String { let s = t.elapsed().map_or(0, |d| d.as_secs()); match s { 0..=59 => tr("щойно").into(), 60..=3599 => tf("{} хв тому", &[&(s / 60)]), 3600..=86399 => tf("{} год тому", &[&(s / 3600)]), _ => tf("{} дн. тому", &[&(s / 86400)]) } }
+fn brief(t: SystemTime) -> String { let s = t.elapsed().map_or(0, |d| d.as_secs()); match s { 0..=59 => String::new(), 60..=3599 => tf("{} хв", &[&(s / 60)]), 3600..=86399 => tf("{} год", &[&(s / 3600)]), _ => tf("{} дн.", &[&(s / 86400)]) } }
+fn secs(s: f32) -> String { if s < 60.0 { tf("{} с", &[&format!("{s:.1}")]) } else { tf("{} хв {} с", &[&(s as u32 / 60), &(s as u32 % 60)]) } }
+
+/// Вікно на екрані; у фокусі; закінчених запусків.
+pub static VISIBLE: AtomicBool = AtomicBool::new(true);
+static FOCUS: AtomicBool = AtomicBool::new(true);
+static NOTIFY: AtomicBool = AtomicBool::new(true);
+static ENDS: AtomicU64 = AtomicU64::new(0);
+#[derive(Default)]
+struct Lists { v: [Vec<Entry>; 3], n: u64, show: bool, quit: bool, paste: bool, new: Option<String> }
+/// Сповіщення лише тоді, коли людина не дивиться у вікно.
+fn notify(title: &str, body: &str) {
+    if !NOTIFY.load(SeqCst) || VISIBLE.load(SeqCst) && FOCUS.load(SeqCst) { return; }
+    #[cfg(windows)] crate::win::notify(title, body);
+    #[cfg(not(windows))] crate::lin::notify(title, body);
+}
+fn reveal(_ctx: &Context) {
+    VISIBLE.store(true, SeqCst);
+    #[cfg(windows)] crate::win::show();
+    #[cfg(not(windows))] { for c in [ViewportCommand::Visible(true), ViewportCommand::Minimized(false), ViewportCommand::Focus] { _ctx.send_viewport_cmd(c); } _ctx.request_repaint(); }
+}
+type Shared = Arc<Mutex<Live>>;
+/// Рухає черги незалежно від вікна: воно може бути сховане.
+fn drive(all: Arc<Mutex<Vec<Weak<Mutex<Live>>>>>, ctx: Context) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_millis(60));
+        let v: Vec<Shared> = { let mut a = all.lock().unwrap(); a.retain(|w| w.strong_count() > 0); a.iter().filter_map(Weak::upgrade).collect() };
+        for l in v {
+            let mut l = l.lock().unwrap();
+            if !l.poll() { if let Some(s) = l.waits() { notify(tr("Схоже, програма чекає на відповідь"), &format!("{}: {s}", l.task.title)); ctx.request_repaint(); } continue; }
+            if !l.running() {
+                ENDS.fetch_add(1, SeqCst);
+                let (s, _) = state(&l); notify(&format!("{s}: {}", l.task.title), &l.runs.iter().zip(&l.task.steps).find(|(r, s)| r.st.bad() && !s.may_fail).map(|(_, s)| tf("Крок «{}»", &[&s.title])).unwrap_or_default());
+            }
+            ctx.request_repaint();
+        }
+    });
+}
+#[derive(PartialEq)]
+enum View { Task, Compose, Settings }
+#[derive(Default)]
+struct Draft { title: String, text: String, shell: Option<Shell>, admin: bool, terminal: bool }
+struct Open { live: Shared, past: HashMap<usize, bool>, back: Option<usize>, input: String, edit: Option<usize>, ask: Option<Option<usize>>, changed: Option<Instant>, at: Option<usize>, fold: HashMap<usize, bool>, was: bool, turn: Option<Instant>, typed: Option<Instant>, asks: bool, news: Vec<bool>, got: (Option<Instant>, bool) }
+impl Open { fn new(live: Live, changed: Option<Instant>) -> Self { Self { live: Arc::new(Mutex::new(live)), past: HashMap::new(), back: None, input: String::new(), edit: None, ask: None, changed, at: None, fold: HashMap::new(), was: false, turn: None, typed: None, asks: false, news: vec![], got: (None, false) } } }
+type Spot = (u8, String);
+enum Pick { Ask(Spot, usize, PathBuf), Root(PathBuf) }
+
+pub struct App {
+    set: Settings, store: Result<Store, String>, lists: Arc<Mutex<Lists>>, kick: Sender<()>, seen: u64, view: View, tab: usize, sel: Option<Spot>,
+    open: HashMap<Spot, Open>, draft: Draft, msg: Option<(bool, String, Instant)>, picked: (Sender<Pick>, Receiver<Pick>), known: Option<Vec<String>>, closing: bool, erase: Option<Spot>, wake: Wake, peek: bool, all: Arc<Mutex<Vec<Weak<Mutex<Live>>>>>, ends: u64, quit: bool, find: String, aim: bool, guide: bool, prefill: HashMap<String, Vec<String>>, auto: bool, unseen: Vec<String>,
+}
+fn watch(root: PathBuf, lists: Arc<Mutex<Lists>>, ctx: Context) -> Sender<()> {
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        let st = Store { root }; let mut c: [Cache; 3] = Default::default(); let mut last = vec![]; let mut known: Option<Vec<(String, SystemTime)>> = None; let mut trimmed: Option<Instant> = None;
+        loop {
+            if trimmed.is_none_or(|t| t.elapsed().as_secs() > 3600) { trimmed = Some(Instant::now()); st.trim(Settings::load().keep); }
+            let v: [Vec<Entry>; 3] = std::array::from_fn(|i| st.scan_with(PLACES[i].0, &mut c[i]));
+            let k: Vec<_> = v.iter().map(|v| v.iter().map(|e| (e.file.clone(), e.time)).collect::<Vec<_>>()).collect();
+            let f = |n: &str| std::fs::remove_file(config_dir().join(n)).is_ok();
+            let (show, quit) = (f("show"), f("quit"));
+            // Нове або замінене завдання. Помилку у файлі одразу видно й Claude.
+            let ids: Vec<(String, SystemTime)> = v[0].iter().map(|e| (e.id.clone(), e.time)).collect();
+            if known.as_ref() != Some(&ids) {
+                for e in v[0].iter().filter(|e| known.as_ref().is_none_or(|k| !k.contains(&(e.id.clone(), e.time)))) {
+                    if let Err(m) = &e.task { let _ = klats_core::store::write(&st.result(&e.id), format!("# {}\n\n- task: {}\n- status: error\n- reason: {m}\n", e.id, e.id).as_bytes()); }
+                    if known.is_some() { notify(tr("Нове завдання від Claude"), e.task.as_ref().map_or(&e.id, |t| &t.title)); lists.lock().unwrap().new = Some(e.id.clone()); }
+                }
+                known = Some(ids);
+            }
+            if show || quit { reveal(&ctx); }
+            if k != last || show || quit { let mut l = lists.lock().unwrap(); if k != last || l.n == 0 { l.v = v; l.n += 1; } l.show |= show; l.quit |= quit; drop(l); last = k; ctx.request_repaint(); }
+            if let Err(std::sync::mpsc::RecvTimeoutError::Disconnected) = rx.recv_timeout(Duration::from_millis(600)) { return; }
+        }
+    });
+    tx
+}
+pub fn explore(p: &std::path::Path) {
+    #[cfg(windows)] { crate::win::explore(&p.display().to_string()); }
+    #[cfg(not(windows))] { let p = p.to_path_buf(); std::thread::spawn(move || { let _ = std::process::Command::new("xdg-open").arg(p).status(); }); }
+}
+/// Код: небезпечні місця виділено, рядки-коментарі приглушено. Коментар визначаємо за мовою кроку, щоб не приглушити команду.
+fn paint_code(s: &str, z: f32, shell: Shell) -> text::LayoutJob {
+    let mut j = text::LayoutJob::default(); let sp = klats_core::risk::spans(s);
+    let mut put = |r: std::ops::Range<usize>, col: Color32, bg: Color32| if !r.is_empty() { j.append(&s[r], 0.0, TextFormat { font_id: mono(z), color: col, background: bg, ..Default::default() }); };
+    let mut at = 0;
+    for l in s.split_inclusive('\n') {
+        let end = at + l.len(); let t = l.trim_start().to_lowercase();
+        let note = if shell == Shell::Cmd { t.starts_with("::") || t.starts_with("rem ") || t.starts_with("@rem ") } else { t.starts_with('#') && !t.starts_with("#>") };
+        let col = if note { DIM } else { TEXT };
+        let from = at; for r in sp.iter().filter(|r| r.start < end && r.end > from) { let (a, b) = (r.start.max(at), r.end.min(end)); put(at..a, col, Color32::TRANSPARENT); put(a..b, GOLD, Color32::from_rgb(58, 44, 20)); at = b; }
+        put(at..end, col, Color32::TRANSPARENT); at = end;
+    }
+    j
+}
+fn code_box(ui: &mut Ui, id: impl std::hash::Hash + Copy, text: &mut dyn TextBuffer, z: f32, h: f32, line: Color32, shell: Shell) -> Response {
+    let mut lay = move |ui: &Ui, b: &dyn TextBuffer, w: f32| { let mut j = paint_code(b.as_str(), z, shell); j.wrap.max_width = w; ui.fonts_mut(|f| f.layout_job(j)) };
+    Frame::NONE.fill(CODE).corner_radius(8.0).stroke(Stroke::new(1.0_f32, line)).inner_margin(Margin::symmetric(9, 6)).show(ui, |ui| {
+        ScrollArea::vertical().id_salt(id).max_height(h).auto_shrink([false, true]).show(ui, |ui| ui.add(TextEdit::multiline(text).id_salt((id, "t")).layouter(&mut lay).font(mono(z)).text_color(TEXT).frame(false).margin(Margin::ZERO).desired_rows(1).desired_width(f32::INFINITY))).inner
+    }).inner
+}
+/// Ctrl+клавіша. Стан Ctrl беремо з самої події: до кінця повільного кадру його вже могли відпустити.
+fn chord(ctx: &Context, k: Key) -> bool { ctx.input(|i| i.events.iter().any(|e| matches!(e, Event::Key { key, pressed: true, repeat: false, modifiers, .. } if *key == k && modifiers.command))) }
+/// Поле, що не губить курсора, коли вікно перебудовується.
+fn input(ui: &mut Ui, s: &mut String, hint: &str, w: f32, secret: bool) -> Response { input_as(ui, s, hint, hint, w, secret) }
+fn input_as(ui: &mut Ui, s: &mut String, id: &str, hint: &str, w: f32, secret: bool) -> Response {
+    let (r, _) = ui.allocate_exact_size(vec2(w, 28.0), Sense::hover());
+    ui.painter().rect_filled(r, 7.0, CODE);
+    let q = ui.put(r, TextEdit::singleline(s).id_salt(("field", id)).password(secret).font(font(13.0)).text_color(TEXT).hint_text(RichText::new(hint).color(OFF)).margin(Margin::symmetric(9, 0)).vertical_align(Align::Center).min_size(r.size()).desired_width(r.width()).frame(false));
+    ui.painter().rect_stroke(r, 7.0, Stroke::new(1.0_f32, if q.has_focus() { BLUE } else { EDGE }), StrokeKind::Inside);
+    if secret { if let Some(mut st) = TextEdit::load_state(ui.ctx(), q.id) { st.clear_undoer(); st.store(ui.ctx(), q.id); } }
+    q
+}
+/// Вивід програми: таблиці не переносяться, довгі рядки прокручуються вбік.
+fn out_box(ui: &mut Ui, mut t: &str, h: f32) {
+    let f = Frame::NONE.inner_margin(Margin { left: 12, right: 4, top: 2, bottom: 2 }).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        let mut lay = |ui: &Ui, b: &dyn TextBuffer, _: f32| ui.painter().layout_no_wrap(b.as_str().into(), mono(12.0), OUT);
+        ScrollArea::both().id_salt("out").max_height(h).auto_shrink([false, true]).stick_to_bottom(true).show(ui, |ui| ui.add(TextEdit::multiline(&mut t).id_salt("out-t").layouter(&mut lay).frame(false).margin(Margin::ZERO).desired_rows(1).desired_width(f32::INFINITY)));
+    }).response;
+    // Риска ліворуч замість рамки: рамка робила вивід схожим на поле для вводу.
+    ui.painter().vline(f.rect.left() + 3.0, f.rect.shrink2(vec2(0.0, 3.0)).y_range(), Stroke::new(2.0_f32, EDGE));
+}
+fn text(ui: &mut Ui, s: &str, f: FontId, col: Color32) { ui.add(Label::new(RichText::new(s).font(f).color(col)).wrap().selectable(true)); }
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext, set: Settings) -> Self {
+        // Claude Desktop інколи стирає свій файл налаштувань під час оновлення: повертаємо запис.
+        if set.claude { std::thread::spawn(|| { let _ = klats_core::connect::on(); }); }
+        setup(&cc.egui_ctx); cc.egui_ctx.set_zoom_factor(set.zoom); std::thread::spawn(klats_core::run::sweep);
+        let lists: Arc<Mutex<Lists>> = Default::default(); let ctx = cc.egui_ctx.clone();
+        let store = Store::open(&set.root);
+        NOTIFY.store(set.notify, SeqCst);
+        {
+            let (l, c) = (lists.clone(), ctx.clone());
+            let act = move |a: &str| { { let mut l = l.lock().unwrap(); match a { "quit" => l.quit = true, "paste" => { l.show = true; l.paste = true; } _ => l.show = true } }  reveal(&c); c.request_repaint(); };
+            #[cfg(windows)] crate::win::tray(Box::new(act));
+            #[cfg(not(windows))] { let act = Arc::new(act); let a = act.clone(); crate::lin::tray(act, move || if !VISIBLE.load(SeqCst) { a("show") }); }
+        }
+        let all: Arc<Mutex<Vec<Weak<Mutex<Live>>>>> = Default::default(); drive(all.clone(), ctx.clone());
+        #[cfg(windows)] let auto = crate::win::autostart();
+        #[cfg(not(windows))] let auto = crate::lin::autostart();
+        App { all, ends: 0, quit: false, find: String::new(), aim: false, guide: false, prefill: HashMap::new(), auto, unseen: vec![], kick: watch(set.root.clone(), lists.clone(), cc.egui_ctx.clone()), store, set, lists, seen: 0, view: View::Task, tab: 0, sel: None, open: HashMap::new(), draft: Draft::default(), msg: None, picked: channel(), known: None, closing: false, erase: None, peek: false, wake: Arc::new(move || ctx.request_repaint()) }
+    }
+    fn say(&mut self, bad: bool, s: impl Into<String>) { self.msg = Some((bad, s.into(), Instant::now())); }
+    fn check<T>(&mut self, r: Result<T, String>) -> Option<T> { match r { Ok(v) => Some(v), Err(e) => { self.say(true, msg(&e)); None } } }
+    fn busy(&self) -> bool { self.open.values().any(|o| o.live.lock().unwrap().running()) }
+    fn add(&mut self, k: Spot, o: Open) { self.all.lock().unwrap().push(Arc::downgrade(&o.live)); self.open.insert(k, o); }
+    fn select(&mut self, k: Spot) { if k.0 == 0 { self.tab = 0; if let Some(o) = self.open.get_mut(&k) { o.turn = Some(Instant::now()); } } self.sel = Some(k); self.view = View::Task; self.erase = None; self.peek = false; }
+
+    /// Приймає новий вміст теки. Те, що на екрані, саме не перемикається: інакше натиснути можна було б не на те завдання.
+    fn sync(&mut self, ctx: &Context) {
+        let (v, show, quit, paste, new) = { let mut l = self.lists.lock().unwrap(); let shown = l.show; let r = (if l.n != self.seen { Some(l.v[0].clone()) } else { None }, std::mem::take(&mut l.show), std::mem::take(&mut l.quit), std::mem::take(&mut l.paste), if shown || VISIBLE.load(SeqCst) && FOCUS.load(SeqCst) { l.new.take() } else { None }); self.seen = l.n; r };
+        if show { ctx.send_viewport_cmd(ViewportCommand::Minimized(false)); ctx.send_viewport_cmd(ViewportCommand::Focus); }
+        if paste { self.paste_clip(); }
+        if quit { self.quit = true; ctx.send_viewport_cmd(ViewportCommand::Close); }
+        let (Some(v), Ok(st)) = (v, self.store.clone()) else { return };
+        let mut fresh = 0;
+        for e in &v {
+            let k = (0, e.id.clone());
+            match &e.task {
+                Ok(t) => {
+                    let had = self.open.get(&k).map(|o| { let l = o.live.lock().unwrap(); (l.task.hash == t.hash, l.running()) });
+                    let olds: Option<Vec<(Shell, String)>> = self.open.get(&k).map(|o| o.live.lock().unwrap().task.steps.iter().map(|s| (s.shell, s.code.clone())).collect());
+                    if matches!(had, Some((true, _) | (_, true))) { continue; }
+                    if had.is_some() { st.set_aside(&e.id); }
+                    if had.is_some() { if let Some(o) = self.open.get(&k) { o.live.lock().unwrap().close(); } }
+                    let mut l = Live::new(&st, t.clone(), Via::Window, self.wake.clone(), st.fresh(e));
+                    if let Some(v) = self.prefill.remove(&e.id) { if v.len() == l.values.len() { for (a, b) in l.values.iter_mut().zip(v) { if !b.is_empty() { *a = b; } } } }
+                    let mut o = Open::new(l, had.map(|_| Instant::now()));
+                    if let Some(v) = olds { o.news = t.steps.iter().map(|s| !v.contains(&(s.shell, s.code.clone()))).collect(); }
+                    self.add(k, o);
+                    if had.is_some() { fresh += 1; }
+                }
+                Err(_) => { self.open.remove(&k); }
+            }
+        }
+        let ids: Vec<String> = v.iter().map(|e| e.id.clone()).collect();
+        self.open.retain(|k, o| k.0 != 0 || o.live.lock().unwrap().running() || ids.contains(&k.1));
+        let mut come: Vec<String> = vec![];
+        if let Some(old) = &self.known { come = ids.iter().filter(|i| !old.contains(i)).cloned().collect(); fresh += come.len(); }
+        self.unseen.retain(|i| ids.contains(i)); self.unseen.extend(come.iter().cloned());
+        if !come.is_empty() && self.set.tidy {
+            // Відкрите на екрані не чіпаємо.
+            let done: Vec<&Entry> = v.iter().filter(|e| self.sel.as_ref() != Some(&(0, e.id.clone())) && self.open.get(&(0, e.id.clone())).is_some_and(|o| { let mut l = o.live.lock().unwrap(); let ok = l.finished() && !l.declined && !l.running(); if ok { l.save(); l.close(); } ok })).collect();
+            for e in &done { let r = st.archive(&e.file); self.check(r); }
+            if !done.is_empty() { let _ = self.kick.send(()); }
+        }
+        if self.known.is_some() && fresh > 0 && !ctx.input(|i| i.focused) { ctx.send_viewport_cmd(ViewportCommand::RequestUserAttention(UserAttentionType::Informational)); }
+        self.known = Some(ids);
+        if self.sel.as_ref().is_some_and(|k| k.0 == 0 && !v.iter().any(|e| e.id == k.1) && !self.open.contains_key(k)) { self.sel = None; }
+        // Вікно відкрили зі сповіщення: одразу нове завдання.
+        if let (Some(id), true) = (new, show) { let k = (0, id); if self.open.contains_key(&k) { if let Some(o) = self.open.get_mut(&k) { o.turn = Some(Instant::now()); } self.tab = 0; self.select(k); } }
+        if self.sel.is_none() && self.tab == 0 {
+            self.sel = v.first().map(|e| (0, e.id.clone()));
+            // На місці зниклого завдання стало інше: секунду кнопки не натискаються.
+            if let Some(o) = self.sel.as_ref().and_then(|k| self.open.get_mut(k)) { o.turn = Some(Instant::now() + Duration::from_millis(1000)); }
+        }
+    }
+    fn entry(&self, k: &Spot) -> Option<Entry> { self.lists.lock().unwrap().v[k.0 as usize].iter().find(|e| e.id == k.1).cloned() }
+
+    fn bar(&mut self, ui: &mut Ui) {
+        #[cfg(windows)] let tray = self.set.tray;
+        #[cfg(not(windows))] let tray = self.set.tray && crate::lin::TRAY.load(SeqCst);
+        let (close, mut k) = title_bar_as(ui, BAR, if tray { tr("Сховати до годинника") } else { tr("Закрити") });
+        if close { ui.ctx().send_viewport_cmd(ViewportCommand::Close); }
+        let narrow = ui.max_rect().width() < 600.0;
+        k.right(8.0);
+        if icon(ui, k.right(28.0), Icon::Pin, if self.set.on_top { tr("Не тримати поверх вікон") } else { tr("Тримати поверх усіх вікон") }, if self.set.on_top { GREEN } else { DIM }, true) { self.set.on_top ^= true; ui.ctx().send_viewport_cmd(ViewportCommand::WindowLevel(if self.set.on_top { WindowLevel::AlwaysOnTop } else { WindowLevel::Normal })); let r = self.set.save(); self.check(r); }
+        if icon(ui, k.right(28.0), Icon::Tune, tr("Налаштування"), if self.view == View::Settings { GREEN } else { DIM }, true) { self.view = if self.view == View::Settings { View::Task } else { View::Settings }; }
+        if !narrow && icon(ui, k.right(28.0), Icon::Folder, tr("Відкрити теку обміну"), DIM, true) { explore(&self.set.root); }
+        if icon(ui, k.right(28.0), Icon::Plus, tr("Вставити команду з буфера (Ctrl+V)"), DIM, true) { self.paste_clip(); }
+        let on = if narrow { self.peek } else { self.set.list };
+        if icon(ui, k.left(28.0), Icon::List, if on { tr("Сховати список") } else { tr("Показати список") }, DIM, true) { if narrow { self.peek ^= true; } else { self.set.list ^= true; let r = self.set.save(); self.check(r); } }
+        k.left(4.0);
+        let count = self.lists.lock().unwrap().v[0].len();
+        for (i, (_, n)) in PLACES.iter().enumerate() {
+            let n = tr(n);
+            let s = if i == 0 && count > 0 { format!("{n} {count}") } else { n.to_string() };
+            let w = ui.painter().layout_no_wrap(s.clone(), bold(12.5), TEXT).size().x + if narrow { 12.0 } else { 18.0 };
+            if w > k.0.width() + 4.0 { break; }
+            let r = k.left(w); let q = ui.interact(r, ui.id().with(("tab", i)), Sense::click());
+            if q.hovered() { ui.painter().rect_filled(r, 7.0, RAISED); ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+            line(ui, r, &s, bold(12.5), if narrow && i == 0 && !self.unseen.is_empty() { GREEN } else if self.tab == i { TEXT } else { DIM }, Align::Center);
+            if self.tab == i { ui.painter().rect_filled(Rect::from_min_max(pos2(r.left() + 6.0, r.bottom() - 2.0), pos2(r.right() - 6.0, r.bottom())), 1.0, GREEN); }
+            if q.clicked() {
+                self.tab = i; if narrow { self.peek = true; } else if !self.set.list { self.set.list = true; }
+                // Перше завдання вкладки одразу на екрані.
+                self.sel = self.lists.lock().unwrap().v[i].first().map(|e| (i as u8, e.id.clone())); self.view = View::Task; self.erase = None;
+            }
+        }
+        if let Some((0, i)) = &self.sel { if self.view == View::Task { self.unseen.retain(|u| u != i); } }
+        if let (Some(id), false) = (self.unseen.last().cloned(), narrow) {
+            k.left(8.0); let s = if self.unseen.len() > 1 { tf("Нових завдань: {}", &[&self.unseen.len()]) } else { tr("Нове завдання").into() };
+            let w = ui.painter().layout_no_wrap(s.clone(), bold(12.0), TEXT).size().x + 20.0;
+            if w < k.0.width() { let r = k.left(w); let r = r.shrink2(vec2(0.0, 2.0)); let q = ui.interact(r, ui.id().with("new"), Sense::click()).on_hover_text(tr("Показати")); ui.painter().rect_filled(r, 7.0, if q.hovered() { HOVER } else { SOFT }); line(ui, r, &s, bold(12.0), GREEN, Align::Center); if q.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); } if q.clicked() { self.select((0, id)); } }
+        }
+        if klats_core::elevate::elevated() { k.left(6.0); let r = k.0; let w = chip_at(ui, r, tr("адмін"), GOLD); ui.interact(r.with_max_x(r.left() + w), ui.id().with("adm"), Sense::hover()).on_hover_text(tr("Усі команди виконуються з правами адміністратора, навіть без позначки.")); }
+    }
+    fn side(&mut self, ui: &mut Ui, r: Rect) {
+        ui.painter().rect_filled(r, 0.0, PANEL);
+        let mut k = Cut(r.shrink(6.0));
+        let mut list = self.lists.lock().unwrap().v[self.tab].clone();
+        if list.len() > 6 || !self.find.is_empty() || self.aim {
+            let z = k.top(28.0); k.top(6.0);
+            let mut c = ui.new_child(UiBuilder::new().max_rect(z).id_salt("find")); let q = input(&mut c, &mut self.find, tr("Пошук (Ctrl+F)"), z.width(), false);
+            if std::mem::take(&mut self.aim) { q.request_focus(); }
+            if q.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape)) { self.find.clear(); }
+            let f = self.find.trim().to_lowercase();
+            if !f.is_empty() { list.retain(|e| e.id.to_lowercase().contains(&f) || e.task.as_ref().is_ok_and(|t| t.title.to_lowercase().contains(&f) || t.about.to_lowercase().contains(&f) || t.steps.iter().any(|s| s.title.to_lowercase().contains(&f) || s.code.to_lowercase().contains(&f)))); if list.is_empty() { para(ui, k.0.min + vec2(6.0, 6.0), k.0.width() - 12.0, tr("Нічого не знайдено."), font(12.5), DIM); return; } }
+        }
+        if list.is_empty() { para(ui, k.0.min + vec2(6.0, 6.0), k.0.width() - 12.0, [tr("Нових завдань немає."), tr("Збережіть завдання значком закладки, щоб запускати його ще раз."), tr("Тут будуть завершені й відхилені завдання.")][self.tab], font(12.5), DIM); return; }
+        let mut c = ui.new_child(UiBuilder::new().max_rect(k.0).id_salt("side")); let mut pick = None;
+        c.spacing_mut().item_spacing.y = 2.0;
+        ScrollArea::vertical().id_salt(("list", self.tab)).auto_shrink([false, false]).show_rows(&mut c, 30.0, list.len(), |ui, rows| for e in &list[rows] {
+            let key = (self.tab as u8, e.id.clone());
+            let (r, q) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
+            let on = self.view == View::Task && self.sel.as_ref() == Some(&key);
+            if on || q.hovered() { ui.painter().rect_filled(r, 7.0, if on { SOFT } else { RAISED }); }
+            if q.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+            let (s, col) = match (&e.task, self.open.get(&key)) { (Err(_), _) => (tr("Помилка у файлі"), RED), (_, Some(o)) if self.tab == 0 => state(&o.live.lock().unwrap()), _ => ("", OFF) };
+            let mut z = Cut(r.shrink2(vec2(8.0, 0.0)));
+            if self.tab == 0 { dot(ui, z.left(8.0).center(), col); z.left(7.0); }
+            let t = brief(e.time); if !t.is_empty() { let w = line(ui, z.0, &t, font(11.0), OFF, Align::Max); z.right(w + 6.0); }
+            let name = e.task.as_ref().map_or(&e.id, |t| &t.title);
+            let new = self.tab == 0 && self.unseen.contains(&e.id);
+            line(ui, z.0, name, if new { bold(13.0) } else { font(13.0) }, if new { GREEN } else { TEXT }, Align::Min);
+            let q = q.on_hover_text(if s.is_empty() { format!("{name}\n{}", ago(e.time)) } else { format!("{name}\n{s}, {}", ago(e.time)) });
+            if q.clicked() { pick = Some(key); }
+        });
+        if ui.ctx().memory(|m| m.focused().is_none()) && self.view == View::Task {
+            let d = ui.input(|i| i.key_pressed(Key::ArrowDown) as i32 - i.key_pressed(Key::ArrowUp) as i32);
+            if d != 0 { let at = list.iter().position(|e| self.sel.as_ref() == Some(&(self.tab as u8, e.id.clone()))).map_or(0, |i| (i as i32 + d).clamp(0, list.len() as i32 - 1) as usize); pick = Some((self.tab as u8, list[at].id.clone())); }
+        }
+        if let Some(k) = pick { self.select(k); }
+    }
+    fn paste_clip(&mut self) { let t = arboard::Clipboard::new().and_then(|mut c| c.get_text()).unwrap_or_default(); self.paste(t); }
+    fn paste(&mut self, t: String) { self.draft = Draft { text: t, ..Default::default() }; self.view = View::Compose; self.peek = false; }
+
+    fn compose(&mut self, ui: &mut Ui) {
+        text(ui, tr("Нове завдання"), bold(16.0), TEXT);
+        text(ui, tr("Вставте команди або всю відповідь Claude: з тексту буде взято лише блоки коду, кожен стане окремим кроком."), font(13.5), DIM);
+        ui.add_space(8.0);
+        let w = ui.available_width();
+        input(ui, &mut self.draft.title, tr("Назва (необов'язково)"), w, false);
+        ui.add_space(6.0);
+        code_box(ui, "draft", &mut self.draft.text, 12.5, (ui.available_height() - 170.0).max(80.0), EDGE, self.draft.shell.unwrap_or(Shell::Bash));
+        ui.add_space(6.0);
+        let mut steps = compose::steps(&self.draft.text);
+        if let (Some(k), [s]) = (self.draft.shell, steps.as_mut_slice()) { s.shell = k; }
+        if let [s] = steps.as_slice() {
+            let cur = s.shell;
+            ui.horizontal_wrapped(|ui| for k in Shell::ALL.into_iter().filter(|k| k.here() && !matches!(k, Shell::Ssh | Shell::Manual | Shell::Sh)) { if btn(ui, tr(k.name()), if k == cur { Look::Plain } else { Look::Ghost }, true) { self.draft.shell = Some(k); } });
+        } else if steps.len() > 1 { text(ui, &tf("Кроків: {}. {}", &[&steps.len(), &steps.iter().map(|s| tr(s.shell.name())).collect::<Vec<_>>().join(", ")]), font(13.0), DIM); }
+        ui.add_space(4.0);
+        for (l, s, v) in [(tr("Від імені адміністратора"), "", &mut self.draft.admin), (tr("В окремому вікні консолі"), "", &mut self.draft.terminal)] { let (r, _) = ui.allocate_exact_size(vec2(w.min(420.0), 32.0), Sense::hover()); switch(ui, r.translate(vec2(8.0, 0.0)), l, s, v); }
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            if btn(ui, tr("Додати до черги"), Look::Main, !steps.is_empty()) {
+                let title = if self.draft.title.trim().is_empty() { steps[0].code.lines().find(|l| !l.trim().is_empty()).unwrap_or(tr("Команда")).trim().chars().take(60).collect() } else { self.draft.title.trim().to_string() };
+                let n = steps.len();
+                let steps: Vec<Step> = steps.into_iter().enumerate().map(|(i, s)| Step { title: if n == 1 { title.clone() } else { tf("Крок {}", &[&(i + 1)]) }, admin: self.draft.admin && !matches!(s.shell, Shell::Wsl), terminal: self.draft.terminal && !matches!(s.shell, Shell::Wsl), ..s }).collect();
+                let t = Task { title, steps, ..Default::default() };
+                if let Ok(st) = self.store.clone() { let r = st.put(Place::Inbox, &now("%m%d-%H%M-paste"), &t); if let Some(f) = self.check(r) { self.sel = Some((0, klats_core::task::id_of(&f))); self.tab = 0; self.view = View::Task; self.draft = Draft::default(); let _ = self.kick.send(()); } }
+            }
+            if btn(ui, tr("Скасувати"), Look::Ghost, true) { self.view = View::Task; }
+        });
+    }
+
+    fn settings(&mut self, ui: &mut Ui) {
+        text(ui, tr("Налаштування"), bold(16.0), TEXT); ui.add_space(8.0);
+        let w = ui.available_width().min(620.0);
+        text(ui, tr("Тека обміну"), font(13.0), DIM);
+        ui.horizontal(|ui| {
+            let (r, _) = ui.allocate_exact_size(vec2(w - 90.0, 28.0), Sense::hover()); // Без рамки: шлях змінює кнопка, писати тут не можна.
+            line(ui, r, &self.set.root.display().to_string(), font(13.0), TEXT, Align::Min);
+            if btn(ui, tr("Змінити"), Look::Ghost, !self.busy()) { let (tx, ctx) = (self.picked.0.clone(), ui.ctx().clone()); std::thread::spawn(move || { if let Some(d) = rfd::FileDialog::new().pick_folder() { let _ = tx.send(Pick::Root(d)); ctx.request_repaint(); } }); }
+        });
+        text(ui, tr("Саме цю теку треба підключити в чаті з Claude. Нічого важливого поруч тримати не варто: Claude матиме доступ до всього, що в ній лежить."), font(12.5), DIM);
+        ui.add_space(6.0);
+        ui.horizontal(|ui| { if btn(ui, tr("Фраза для чату"), Look::Plain, true) { self.phrase(ui.ctx()); } if btn(ui, tr("Відкрити теку"), Look::Ghost, true) { explore(&self.set.root); } });
+        ui.add_space(8.0);
+        text(ui, tr("Прямий зв'язок із Claude"), font(13.0), DIM);
+        ui.horizontal_wrapped(|ui| {
+            if !self.set.claude { if btn(ui, tr("Підключити до Claude Desktop"), Look::Plain, true) { self.connect(); } }
+            else if btn(ui, tr("Відключити від Claude Desktop"), Look::Ghost, true) { let r = klats_core::connect::off(); if self.check(r).is_some() { self.set.claude = false; self.guide = false; let r = self.set.save(); self.check(r); } }
+            if btn(ui, tr("Команда для Claude Code"), Look::Ghost, true) { if let Ok(p) = std::env::current_exe() { ui.ctx().copy_text(format!("claude mcp add --scope user klats -- \"{}\" --mcp", p.display())); self.say(false, tr("Команду скопійовано. Виконайте її в терміналі.")); } }
+            if btn(ui, tr("Для інших програм"), Look::Ghost, true) { let r = klats_core::connect::config(); if let Some(t) = self.check(r) { ui.ctx().copy_text(t); self.say(false, tr("Налаштування MCP скопійовано. Вставте їх у файл налаштувань своєї програми.")); } }
+        });
+        if self.guide { text(ui, tr("Підключено. Щоб Claude побачив Клац, повністю закрийте Claude Desktop через його значок біля годинника, відкрийте знову й почніть новий чат."), font(12.5), GOLD); }
+        text(ui, tr("Claude сам кластиме завдання в чергу й бачитиме результат. Запускаєте їх, як і раніше, лише ви."), font(12.5), DIM);
+        ui.add_space(8.0);
+        let mut save = false;
+        let sw = |ui: &mut Ui, a: &str, b: &str, v: &mut bool| { let (r, _) = ui.allocate_exact_size(vec2(w - 16.0, if b.is_empty() { 28.0 } else { 38.0 }), Sense::hover()); switch(ui, r.translate(vec2(8.0, 0.0)), a, b, v) };
+        if sw(ui, tr("Сповіщення"), tr("Про нове завдання й кінець роботи, коли вікно не перед очима"), &mut self.set.notify) { NOTIFY.store(self.set.notify, SeqCst); save = true; }
+        #[cfg(windows)] use crate::win as sys;
+        #[cfg(not(windows))] use crate::lin as sys;
+        #[cfg(windows)] let tray = true;
+        #[cfg(not(windows))] let tray = sys::TRAY.load(SeqCst);
+        if tray { save |= sw(ui, tr("Ховати до годинника"), tr("Хрестик ховає вікно, а не закриває Клац"), &mut self.set.tray); }
+        else { text(ui, tr("Значка біля годинника ця система не показує, тому хрестик закриває Клац. У GNOME допоможе розширення AppIndicator."), font(12.5), DIM); }
+        if sw(ui, if cfg!(windows) { tr("Запускати разом із Windows") } else { tr("Запускати разом із системою") }, tr("Одразу біля годинника"), &mut self.auto) { let r = sys::set_autostart(self.auto); if self.check(r).is_none() { self.auto = sys::autostart(); } }
+        save |= sw(ui, tr("Прибирати виконане"), tr("Коли приходить нове завдання, успішно виконані йдуть в історію"), &mut self.set.tidy);
+        ui.horizontal_wrapped(|ui| {
+            let (r, _) = ui.allocate_exact_size(vec2(150.0, 28.0), Sense::hover()); line(ui, r, tr("Зберігати історію"), font(13.5), TEXT, Align::Min);
+            for (d, s) in [(0, tr("Завжди")), (90, tr("90 днів")), (30, tr("30 днів"))] { if btn(ui, s, if self.set.keep == d { Look::Plain } else { Look::Ghost }, true) { self.set.keep = d; save = true; } }
+        });
+        if self.set.keep > 0 { text(ui, tr("Старіші завдання видаляються разом із результатами й копіями файлів."), font(12.5), DIM); }
+        if save { let r = self.set.save(); self.check(r); }
+        ui.horizontal_wrapped(|ui| {
+            let (r, _) = ui.allocate_exact_size(vec2(150.0, 28.0), Sense::hover()); line(ui, r, tr("Мова"), font(13.5), TEXT, Align::Min);
+            for (c, s) in [("", tr("Мова системи")), ("uk", "\u{423}\u{43a}\u{440}\u{430}\u{457}\u{43d}\u{441}\u{44c}\u{43a}\u{430}"), ("en", "English")] { if btn(ui, s, if self.set.lang == c { Look::Plain } else { Look::Ghost }, true) { self.set.lang = c.into(); lang::set(c); let r = self.set.save(); self.check(r); } }
+        });
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            let (r, _) = ui.allocate_exact_size(vec2(150.0, 28.0), Sense::hover()); line(ui, r, &tf("Масштаб {}%", &[&format!("{:.0}", self.set.zoom * 100.0)]), font(13.5), TEXT, Align::Min);
+            for (s, d) in [(tr("Менше"), -0.1), (tr("Більше"), 0.1)] { if btn(ui, s, Look::Ghost, true) { self.set.zoom = ((self.set.zoom + d) * 10.0).round().clamp(7.0, 20.0) / 10.0; ui.ctx().set_zoom_factor(self.set.zoom); let r = self.set.save(); self.check(r); } }
+        });
+        ui.add_space(16.0);
+        text(ui, &tf("Клавіші: Ctrl+Enter виконати, Ctrl+V вставити команду, Ctrl+F пошук, стрілки вгору й вниз гортають завдання, Esc назад.\n\nКлац {}, by gato", &[&env!("CARGO_PKG_VERSION")]), font(12.0), DIM);
+        ui.add_space(8.0);
+        if btn(ui, tr("Готово"), Look::Plain, true) { self.view = View::Task; }
+    }
+    /// Записує Клац у налаштування Claude Desktop.
+    fn connect(&mut self) {
+        let r = klats_core::connect::on();
+        if self.check(r).is_some() { self.set.claude = true; self.guide = true; let r = self.set.save(); self.check(r); self.view = View::Settings; }
+    }
+    fn phrase(&mut self, ctx: &Context) { ctx.copy_text(tf("Працюймо через Клац: підключи теку {} і прочитай у ній CLAUDE.md. Команди клади туди завданнями, результати читай звідти.", &[&self.set.root.display()])); self.say(false, tr("Фразу скопійовано. Вставте її в чат.")); }
+
+    fn empty(&mut self, ui: &mut Ui, r: Rect) {
+        let o = pos2(r.center().x, r.top() + r.height() * 0.26);
+        logo(ui.painter(), Rect::from_center_size(o, Vec2::splat(56.0)));
+        let w = 330.0_f32.min(r.width());
+        line(ui, Rect::from_center_size(o + vec2(0.0, 50.0), vec2(w, 24.0)), if self.tab == 0 { tr("Черга порожня") } else { tr("Виберіть завдання") }, bold(16.0), TEXT, Align::Center);
+        if self.tab != 0 { return; }
+        // Одна головна дія й пояснення, де саме зараз зупинилося підключення.
+        let last = std::fs::metadata(config_dir().join("claude-seen")).and_then(|m| m.modified()).ok();
+        let (say, col) = if !self.set.claude { (tr("Підключіть Claude один раз, і його завдання з'являтимуться тут самі. Ви бачите код і запускаєте його кнопкою.").to_string(), DIM) }
+            else if let Some(t) = last { (tf("Claude підключено, був на зв'язку {}. Попросіть його в чаті щось зробити через Клац.", &[&ago(t)]), DIM) }
+            else { (tr("Claude ще не озивався. Повністю закрийте Claude Desktop через його значок біля годинника, відкрийте знову й почніть новий чат.").to_string(), GOLD) };
+        para(ui, pos2(o.x - w / 2.0, o.y + 70.0), w, &say, font(13.0), col);
+        ui.ctx().request_repaint_after(Duration::from_secs(2));
+        let z = columns(Rect::from_min_size(pos2(o.x - w / 2.0, o.y + 128.0), vec2(w, 30.0)), 2, 8.0);
+        if self.set.claude { if button_z(ui, z[0], tr("Приклад для чату"), Look::Main, true, 12.5) { ui.ctx().copy_text(tr("Через Клац покажи вільне місце на дисках").into()); self.say(false, tr("Приклад скопійовано. Вставте його в чат із Claude.")); } } else if button_z(ui, z[0], tr("Підключити Claude"), Look::Main, true, 12.5) { self.connect(); }
+        if button_z(ui, z[1], tr("Вставити команду"), Look::Plain, true, 12.5) { self.paste_clip(); }
+    }
+
+    fn task(&mut self, ui: &mut Ui, k: Spot) {
+        let Some(e) = self.entry(&k) else { text(ui, tr("Відкриваю…"), font(14.0), DIM); return };
+        let Ok(st) = self.store.clone() else { return };
+        let t = match &e.task { Ok(t) => t.clone(), Err(m) => {
+            text(ui, &e.id, bold(16.0), TEXT); text(ui, &msg(m), mono(12.5), RED); ui.add_space(8.0);
+            text(ui, tr("Claude побачить цю помилку в результатах і зможе виправити файл."), font(13.5), DIM); ui.add_space(8.0);
+            if btn(ui, tr("Прибрати"), Look::Ghost, true) { let r = st.archive(&e.file); self.check(r); let _ = self.kick.send(()); }
+            return;
+        } };
+        let place = PLACES[k.0 as usize].0; let live = place == Place::Inbox;
+        if !self.open.contains_key(&k) || (!live && self.open[&k].live.lock().unwrap().task.hash != t.hash) { self.add(k.clone(), Open::new(Live::new(&st, t, Via::Window, self.wake.clone(), place != Place::Library), None)); }
+        let mut o = self.open.remove(&k).unwrap();
+        self.show(ui, &k, &e, &st, place, &mut o);
+        self.open.insert(k, o);
+    }
+    fn show(&mut self, ui: &mut Ui, k: &Spot, e: &Entry, st: &Store, place: Place, o: &mut Open) {
+        let live = place == Place::Inbox;
+        let arc = o.live.clone(); let mut guard = arc.lock().unwrap(); let l = &mut *guard; let (busy, n) = (l.running(), l.runs.len());
+        if o.was != busy { o.was = busy; o.turn = Some(Instant::now()); }
+        // Щойно змінений код не можна запустити тим самим рухом руки, а подвійний клац не натискає кнопку, що стала на місце попередньої.
+        let hold = o.changed.is_some_and(|t| t.elapsed() < Duration::from_millis(1500)) || o.turn.is_some_and(|t| t.elapsed() < Duration::from_millis(500));
+        if hold { ui.ctx().request_repaint_after(Duration::from_millis(120)); }
+        let touched = l.runs.iter().any(|r| !r.at.is_empty());
+        let mut start: Option<Option<usize>> = None;
+        let mut area = Cut(ui.max_rect());
+
+        // Нижня смуга: головні кнопки завжди на одному місці.
+        let ask = o.ask.filter(|_| live && !busy);
+        let warn = ask.map(|w| { let mut v: Vec<String> = match w { Some(i) => l.risks(i), None => (0..n).filter(|i| l.finished() || !matches!(l.runs[*i].st, St::Ok | St::Skipped)).flat_map(|i| l.risks(i)).collect() }; v.dedup(); ui.painter().layout(tf("Перевірте код. Увага: {}.", &[&v.iter().map(|x| msg(x)).collect::<Vec<_>>().join("; ")]), font(13.0), GOLD, area.0.width() - 4.0) });
+        let bottom = area.bottom(28.0 + warn.as_ref().map_or(0.0, |g| g.size().y + 8.0)); area.bottom(8.0);
+        if let Some(g) = &warn { ui.painter().galley(bottom.min, g.clone(), GOLD); }
+        let mut b = ui.new_child(UiBuilder::new().max_rect(bottom.with_min_y(bottom.bottom() - 28.0)).layout(Layout::right_to_left(Align::Center)).id_salt("bottom"));
+        b.spacing_mut().item_spacing.x = 6.0;
+        if let Some(w) = ask {
+            // «Не виконувати» стоїть там, де щойно була «Виконати».
+            if btn(&mut b, tr("Не виконувати"), Look::Plain, true) { o.ask = None; }
+            if btn(&mut b, tr("Так, виконати"), Look::Bad, true) { start = Some(w); }
+        } else if live && busy {
+            if btn(&mut b, tr("Зупинити"), Look::Bad, !hold) { l.stop(); }
+        } else if live {
+            let fin = l.finished();
+            // Далі ручний крок: його кнопки в самому кроці.
+            let hand = l.task.steps.iter().all(|s| s.shell == Shell::Manual) || !fin && (0..n).find(|i| !matches!(l.runs[*i].st, St::Ok | St::Skipped) && !(l.runs[*i].st.bad() && l.task.steps[*i].may_fail)).is_none_or(|i| l.task.steps[i].shell == Shell::Manual);
+            let from = (0..n).find(|i| !matches!(l.runs[*i].st, St::Ok | St::Skipped) && !(l.runs[*i].st.bad() && l.task.steps[*i].may_fail)).unwrap_or(0);
+            let run = if touched && (fin || n == 1) { tr("Ще раз").to_string() } else if touched { tf(if l.runs[from].st.bad() { "Повторити з кроку {}" } else { "Далі з кроку {}" }, &[&(from + 1)]) } else if n > 1 { tr("Виконати все").into() } else { tr("Виконати").into() };
+            let (mut go, mut end, mut no) = (false, false, false);
+            if fin { end = btn(&mut b, tr("В історію"), Look::Main, !hold); if !hand { go = btn(&mut b, &run, Look::Plain, !hold); } }
+            else { if !hand { go = btn(&mut b, &run, Look::Main, !hold); } if touched { end = btn(&mut b, tr("В історію"), Look::Plain, !hold); } else { no = btn(&mut b, tr("Відхилити"), Look::Ghost, !hold); } }
+            if go || !hold && !hand && !fin && chord(b.ctx(), Key::Enter) { start = Some(None); }
+            let talk = !l.note.trim().is_empty(); let send = talk && btn(&mut b, tr("Надіслати"), Look::Ghost, true);
+            let w = b.available_width(); let q = input_as(&mut b, &mut l.note, "note", tr("Запитати або написати Claude"), w, false);
+            if send || talk && q.lost_focus() && b.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.command) { l.ask(); o.typed = None; o.got = (None, false); }
+            if q.changed() { o.typed = Some(Instant::now()); }
+            if (end || no) && Task::read(&e.file).is_ok_and(|t| t.hash != l.task.hash) { self.seen = u64::MAX; self.say(false, tr("Claude щойно оновив це завдання. Перегляньте його.")); }
+            else if end || no { if no { l.decline(); } else { l.save(); l.close(); } o.typed = None; let r = st.archive(&e.file); if self.check(r).is_some() { self.sel = None; } let _ = self.kick.send(()); }
+        } else {
+            if btn(&mut b, tr("До черги"), Look::Main, true) { let r = st.copy(&e.file, Place::Inbox, place == Place::Library); if let Some(f) = self.check(r) { let id = klats_core::task::id_of(&f); if place == Place::Archive { self.prefill.insert(id.clone(), l.task.asks.iter().zip(&l.values).map(|(a, v)| if a.kind == Kind::Secret { String::new() } else { v.clone() }).collect()); } self.tab = 0; self.sel = Some((0, id)); let _ = self.kick.send(()); } }
+            if self.erase.as_ref() == Some(k) { if btn(&mut b, tr("Не видаляти"), Look::Plain, true) { self.erase = None; } if btn(&mut b, tr("Так, видалити"), Look::Bad, true) { let r = st.forget(e, place); self.check(r); self.sel = None; self.erase = None; let _ = self.kick.send(()); } }
+        }
+
+        // Назва, стан і дії із завданням.
+        let mut h = Cut(area.top(26.0));
+        if !live && icon(ui, h.right(28.0), Icon::Trash, tr("Видалити"), DIM, true) { self.erase = Some(k.clone()); }
+        if place != Place::Library && icon(ui, h.right(28.0), Icon::Save, tr("Зберегти, щоб запускати ще раз"), DIM, true) { let r = st.copy(&e.file, Place::Library, false); if self.check(r).is_some() { self.say(false, tr("Копію збережено у «Збережені».")); } let _ = self.kick.send(()); }
+        if (touched || l.declined) && icon(ui, h.right(28.0), Icon::Report, tr("Копіювати підсумок для чату"), DIM, true) { ui.ctx().copy_text(l.report(true)); self.say(false, tr("Підсумок скопійовано. Його можна вставити в чат.")); }
+        if live || touched || l.declined { h.right(6.0); let (s, col) = state(l);
+            let s = match l.runs.iter().position(|r| r.st == St::Running) { Some(i) if n > 1 => tf("Виконується, крок {} з {}", &[&(i + 1), &n]), _ if !live && l.status() == "not-run" => tr("Не запускали").into(), _ => s.into() };
+            let w = line(ui, h.0, &s, font(12.5), col, Align::Max); h.right(w + 10.0); }
+        line(ui, h.0, &l.task.title, bold(16.0), TEXT, Align::Min);
+        let mut top = ui.new_child(UiBuilder::new().max_rect(area.0).id_salt("top")); top.spacing_mut().item_spacing.y = 3.0;
+        if !l.task.about.is_empty() { text(&mut top, &l.task.about, font(12.5), DIM); }
+        if l.task.session { text(&mut top, tr("Кроки йдуть в одній консолі: змінні й поточна тека зберігаються."), font(12.5), DIM); }
+        if o.changed.is_some() { let v: Vec<String> = o.news.iter().enumerate().filter(|x| *x.1).map(|x| (x.0 + 1).to_string()).collect(); text(&mut top, &if n > 1 && !v.is_empty() && v.len() < n { tf("Claude оновив це завдання. Змінений код у кроках: {}.", &[&v.join(", ")]) } else { tr("Claude оновив це завдання. Перегляньте код ще раз.").into() }, font(12.5), GOLD); }
+        // Чи дійшло до Claude. Перші дві секунди мовчимо, щоб напис не блимав.
+        let wait = live && !busy && (touched || !l.question.is_empty());
+        if wait && !o.got.1 { let t = o.got.0.get_or_insert_with(Instant::now).elapsed(); o.got.1 = l.seen(); if t.as_secs() < 90 { ui.ctx().request_repaint_after(Duration::from_millis(500)); } } else if !wait { o.got = (None, false); }
+        let got = if o.got.1 { Some(true) } else if o.got.0.is_some_and(|t| t.elapsed().as_secs() < 2) { None } else { Some(false) };
+        if live && !l.question.is_empty() { text(&mut top, &format!("{} {}", tf("Ви запитали: «{}».", &[&l.question]), match got { Some(true) => tr("Claude отримав питання, відповідь буде в чаті."), None => "", _ => tr("Claude зараз не чекає на це завдання: напишіть йому в чат, щоб він прочитав питання.") }), font(12.5), BLUE); }
+        else if live && !busy && touched {
+            let bad = (0..n).find(|i| l.runs[*i].st.bad() && !l.task.steps[*i].may_fail);
+            if l.finished() { text(&mut top, match got { Some(true) => tr("Готово. Claude отримав результат."), None => tr("Готово"), _ => tr("Готово. Щоб Claude прочитав результат, напишіть йому в чат «готово».") }, font(12.5), GREEN); }
+            else if let Some(i) = bad { let s = match l.runs[i].st { St::Stopped => "Крок {} зупинено. Його можна повторити або дописати нотатку для Claude.", St::Timeout => "Крок {} не вклався в час.", _ => "Крок {} не вдався." }; text(&mut top, &format!("{} {}", tf(s, &[&(i + 1)]), if l.runs[i].st == St::Stopped || got.is_none() { "" } else if got == Some(true) { tr("Claude бачить чому й може надіслати виправлене завдання.") } else { tr("Напишіть Claude в чат, щоб він прочитав помилку.") }), font(12.5), GOLD); }
+        }
+        area.0.min.y = top.min_rect().bottom().max(area.0.top()) + 5.0;
+
+        let mut c = ui.new_child(UiBuilder::new().max_rect(area.0).id_salt("steps"));
+        ScrollArea::vertical().id_salt(("task", &k)).auto_shrink([false, false]).show(&mut c, |ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 5.0);
+            let card = || Frame::NONE.fill(PANEL).corner_radius(8.0).inner_margin(Margin::symmetric(9, 6));
+            if !l.task.asks.is_empty() { card().show(ui, |ui| { ui.set_width(ui.available_width()); for (i, a) in l.task.asks.clone().iter().enumerate() { ui.push_id(("ask", i), |ui| self.asked(ui, k, i, a, &mut l.values[i], live && !busy)); } }); }
+            for i in 0..n { ui.push_id(i, |ui| {
+                let s = l.task.steps[i].clone(); let hand = s.shell == Shell::Manual; let now = l.runs[i].st; let idle = live && !busy;
+                // Код виконаного кроку згорнуто; решта завжди на виду, щоб його прочитали до запуску.
+                let done = matches!(now, St::Ok | St::Skipped);
+                let open = o.fold.get(&i).copied().unwrap_or(!done);
+                let f = card().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    let (r, q) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
+                    if q.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+                    if q.on_hover_text(if open { tr("Згорнути") } else { tr("Показати код") }).clicked() { o.fold.insert(i, !open); }
+                    let mut z = Cut(r); let d = z.left(12.0).center(); z.left(6.0);
+                    if now == St::Running { spinner(ui, d, 5.0); } else { dot(ui, d, color(now)); }
+                    if !hand {
+                        // Рідкісні дії зі словами в меню; на виду лише запуск ще не виконаного кроку.
+                        let ed = o.edit == Some(i); let m = icon_q(ui, z.right(26.0), Icon::More, tr("Дії з кроком"), DIM, true);
+                        Popup::menu(&m).id(ui.id().with("menu")).show(|ui| {
+                            ui.set_width(230.0); ui.spacing_mut().item_spacing.y = 0.0;
+                            if idle {
+                                if done && item(ui, tr("Виконати цей крок ще раз"), Icon::Play) && !hold { o.fold.insert(i, true); start = Some(Some(i)); }
+                                if n > 1 && !done && item(ui, tr("Пропустити крок"), Icon::Skip) { l.mark(i, St::Skipped); }
+                                if item(ui, if ed { tr("Закінчити редагування") } else { tr("Змінити код") }, Icon::Edit) { o.edit = if ed { None } else { o.fold.insert(i, true); Some(i) }; }
+                                if l.edited(i) && item(ui, tr("Повернути початковий код"), Icon::Undo) { l.runs[i].code = s.code.trim_matches('\n').into(); }
+                            }
+                            if item(ui, tr("Копіювати код"), Icon::Copy) { ui.ctx().copy_text(l.runs[i].code.clone()); self.say(false, tr("Код скопійовано.")); }
+                            if now != St::New && now != St::Skipped && item(ui, tr("Копіювати вивід"), Icon::Report) { ui.ctx().copy_text(l.runs[i].text()); self.say(false, tr("Вивід скопійовано.")); }
+                            if !l.runs[i].past.is_empty() { let on = o.past.get(&i).copied().unwrap_or(false); if item(ui, &if on { tr("Сховати попередні запуски").to_string() } else { tf("Попередні запуски: {}", &[&l.runs[i].past.len()]) }, Icon::Clock) { o.past.insert(i, !on); } }
+                        });
+                        if idle && ed && icon(ui, z.right(26.0), Icon::Edit, tr("Закінчити редагування"), GREEN, true) { o.edit = None; }
+                        if idle && n > 1 && !done && icon(ui, z.right(26.0), Icon::Play, tr("Виконати лише цей крок"), GREEN, !hold) { if open { start = Some(Some(i)); } else { o.fold.insert(i, true); } }
+                        z.right(4.0);
+                    }
+                    if now != St::New { let run = &l.runs[i]; let mut t = if now == St::Ok && !hand { String::new() } else { word(now).to_string() }; if let Some(c) = run.exit.filter(|c| *c != 0) { t += &format!("{}{}", if t.is_empty() { "" } else { ", " }, tf("код {}", &[&c])); } if !hand && now != St::Skipped { if !t.is_empty() { t += ", "; } t += &secs(run.elapsed()); } let w = line(ui, z.0, &t, font(12.0), color(now), Align::Max); z.right(w + 8.0); }
+                    let chips: Vec<(&str, Color32)> = [(true, tr(s.shell.name()), DIM), (s.admin, tr("адмін"), GOLD), (s.terminal, tr("окреме вікно"), DIM), (l.edited(i), tr("змінено вами"), BLUE), (o.changed.is_some() && n > 1 && o.news.get(i) == Some(&true), tr("оновлено"), GOLD)].into_iter().filter(|c| c.0).map(|c| (c.1, c.2)).collect();
+                    let need: f32 = chips.iter().map(|c| ui.painter().layout_no_wrap(c.0.into(), font(11.0), DIM).size().x + 15.0).sum();
+                    let w = line(ui, z.0.with_max_x((z.0.right() - need).max(z.0.left() + 80.0)), &if n > 1 { format!("{}. {}", i + 1, s.title) } else { s.title.clone() }, bold(13.0), TEXT, Align::Min);
+                    z.left(w + 8.0);
+                    for (t, c) in chips { let w = chip_at(ui, z.0, t, c); if w > 0.0 { z.left(w + 5.0); } }
+                    if open || hand && !done {
+                        if !s.about.is_empty() { text(ui, &s.about, font(12.5), if hand { TEXT } else { DIM }); }
+                        let port = if s.port > 0 { tf("порт {}", &[&s.port]) } else { String::new() };
+                        let place = [s.host.as_str(), port.as_str(), s.cwd.as_str()].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join("  ");
+                        if !place.is_empty() { text(ui, &place, mono(11.5), DIM); }
+                    }
+                    if !s.backup.is_empty() && !done { text(ui, &tf("Перед кроком буде зроблено копію: {}", &[&s.backup.join(", ")]), font(12.5), DIM); }
+                    let v = l.risks(i); if !v.is_empty() && !done { text(ui, &tf("Увага: {}", &[&v.iter().map(|x| msg(x)).collect::<Vec<_>>().join("; ")]), font(12.5), GOLD); }
+                    if hand && idle && !done { ui.horizontal(|ui| { if btn(ui, tr("Зроблено"), Look::Main, true) { l.mark(i, St::Ok); } if btn(ui, tr("Пропустити"), Look::Ghost, true) { l.mark(i, St::Skipped); } }); }
+                    if !hand && open {
+                        let run = &mut l.runs[i];
+                        if o.edit == Some(i) && idle { code_box(ui, "code", &mut run.code, 12.0, 360.0, BLUE, s.shell); } else { let shown = klats_core::risk::reveal(&run.code); let mut t: &str = &shown; code_box(ui, "code", &mut t, 12.0, 220.0, SOFT, s.shell); }
+                        let lines = run.code.lines().count(); if lines > 15 { text(ui, &tf("Рядків: {}. Прокрутіть, щоб побачити весь код.", &[&lines]), font(11.5), DIM); }
+                    }
+                    let run = &mut l.runs[i];
+                    if !run.why.is_empty() { text(ui, &msg(&run.why), font(12.5), RED); }
+                    let on = run.st == St::Running;
+                    let asks = if on && live { run.asks(Duration::from_millis(700)) } else { None };
+                    let (cut, mut t) = run.tail(48_000);
+                    if on || !t.trim().is_empty() {
+                        if cut { text(ui, tr("Показано кінець виводу. Повний текст є в теці results."), font(11.5), DIM); }
+                        if t.trim().is_empty() { t = tr("Виводу ще немає…"); } else { t = t.trim_end(); }
+                        out_box(ui, t, if done && !open { 130.0 } else { 280.0 });
+                        if on && live && !s.terminal && !matches!(s.shell, Shell::Ssh | Shell::Wsl) {
+                            let secret = asks == Some(Want::Secret);
+                            if asks.is_some() { text(ui, if secret { tr("Схоже, програма просить пароль. Його не буде видно ні тут, ні в результаті.") } else { tr("Схоже, програма чекає на відповідь. Напишіть її тут:") }, font(12.5), BLUE); }
+                            let (z, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::hover());
+                            let mut b = ui.new_child(UiBuilder::new().max_rect(z).layout(Layout::right_to_left(Align::Center)).id_salt("reply")); b.spacing_mut().item_spacing.x = 6.0;
+                            let mut send = btn(&mut b, tr("Надіслати"), if asks.is_some() && !matches!(asks, Some(Want::YesNo(..))) { Look::Main } else { Look::Plain }, true);
+                            if let Some(Want::YesNo(y, no)) = asks { if btn(&mut b, tr("Ні"), Look::Ghost, true) { o.input = no.into(); send = true; } if btn(&mut b, tr("Так"), Look::Ghost, true) { o.input = y.into(); send = true; } }
+                            let w = b.available_width(); let q = input_as(&mut b, &mut o.input, "reply", if secret { tr("Пароль") } else if asks.is_some() { tr("Ваша відповідь") } else { tr("Відповідь, якщо програма щось питає") }, w, secret);
+                            let enter = q.lost_focus() && b.input(|i| i.key_pressed(Key::Enter));
+                            if asks.is_some() && !o.asks { q.scroll_to_me(None); if ui.ctx().memory(|m| m.focused().is_none()) { q.request_focus(); } }
+                            o.asks = asks.is_some();
+                            if send || enter { let t = std::mem::take(&mut o.input); if secret { l.runs[i].input_secret(&t); } else { l.runs[i].input(&t); } q.request_focus(); }
+                        }
+                    }
+                    if l.runs[i].copy.is_some() && !busy {
+                        if o.back == Some(i) {
+                            text(ui, tr("Повернути файли, якими вони були до кроку? Теперішні версії буде перезаписано."), font(12.5), GOLD);
+                            ui.horizontal(|ui| { if btn(ui, tr("Не повертати"), Look::Plain, true) { o.back = None; } if btn(ui, tr("Так, повернути"), Look::Bad, true) { o.back = None; let r = l.restore(i); if let Some(n) = self.check(r) { self.say(false, tf("Повернуто файлів: {}.", &[&n])); } } });
+                        } else if btn(ui, &{ let n = l.runs[i].copy.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(); if n.len() >= 9 && n.is_ascii() { tf("Повернути файли з копії {}", &[&format!("{}.{} {}:{}", &n[2..4], &n[..2], &n[5..7], &n[7..9])]) } else { tr("Повернути файли з копії").into() } }, Look::Ghost, true) { o.back = Some(i); }
+                    }
+                    if o.past.get(&i).copied().unwrap_or(false) { for (j, p) in l.runs[i].past.iter().enumerate() { ui.push_id(("past", j), |ui| {
+                        text(ui, &format!("{}: {}{}, {}", p.at, word(p.st).to_lowercase(), p.exit.filter(|c| *c != 0).map(|c| format!(", {}", tf("код {}", &[&c]))).unwrap_or_default(), secs(p.secs)), font(12.0), color(p.st));
+                        if !p.out.trim().is_empty() { out_box(ui, p.out.trim_end(), 110.0); }
+                    }); } }
+                }).response;
+                // Під час «Виконати все» вікно йде за поточним кроком.
+                if now == St::Running && o.at != Some(i) { o.at = Some(i); if i > 0 { f.scroll_to_me(Some(Align::Min)); } }
+            }); }
+            if !live && !l.note.is_empty() { card().show(ui, |ui| { ui.set_width(ui.available_width()); text(ui, tr("Ваша нотатка"), font(12.0), DIM); text(ui, &l.note, font(13.0), TEXT); }); }
+        });
+        if let Some(w) = start {
+            // Перший дотик до небезпечного кроку лише питає.
+            let risky = match w { Some(i) => !l.risks(i).is_empty(), None => (0..n).any(|i| (l.finished() || !matches!(l.runs[i].st, St::Ok | St::Skipped)) && !l.risks(i).is_empty()) };
+            if risky && ask != Some(w) { o.ask = Some(w); if let Some(i) = w { o.fold.insert(i, true); } } else {
+                o.ask = None; o.edit = None; o.changed = None; o.at = None; o.input.clear(); o.fold.clear();
+                let r = match w { Some(i) => l.run(i), None => l.run_all() };
+                if self.check(r).is_some() && !l.running() { self.say(false, tr("Наступний крок треба виконати руками. Він позначений «Вручну».")); }
+            }
+        }
+        if let Some(t) = l.trouble.take() { self.say(true, msg(&t)); }
+    }
+    fn asked(&mut self, ui: &mut Ui, k: &Spot, i: usize, a: &Ask, v: &mut String, on: bool) {
+        ui.add_enabled_ui(on, |ui| ui.horizontal_wrapped(|ui| {
+            let (r, q) = ui.allocate_exact_size(vec2(150.0_f32.min(ui.available_width() * 0.4), 28.0), Sense::hover());
+            let name = if a.label.is_empty() { &a.id } else { &a.label };
+            line(ui, r, name, font(13.0), DIM, Align::Min); q.on_hover_text(name);
+            match a.kind {
+                Kind::Choice => for x in &a.options { if btn(ui, x, if x == v { Look::Plain } else { Look::Ghost }, on) { *v = x.clone(); } },
+                Kind::File | Kind::Folder => {
+                    let w = (ui.available_size_before_wrap().x - 90.0).max(100.0); input(ui, v, tr("Шлях"), w, false);
+                    if btn(ui, tr("Вибрати"), Look::Ghost, on) { let (tx, ctx, k, dir) = (self.picked.0.clone(), ui.ctx().clone(), k.clone(), a.kind == Kind::Folder); std::thread::spawn(move || { let d = rfd::FileDialog::new(); if let Some(p) = if dir { d.pick_folder() } else { d.pick_file() } { let _ = tx.send(Pick::Ask(k, i, p)); ctx.request_repaint(); } }); }
+                }
+                _ => { let w = ui.available_size_before_wrap().x - 1.0; input(ui, v, if a.optional { tr("Можна лишити порожнім") } else { "" }, w, a.kind == Kind::Secret); }
+            }
+        }));
+    }
+}
+impl Drop for App { fn drop(&mut self) { #[cfg(windows)] crate::win::untray(); } }
+impl eframe::App for App {
+    fn clear_color(&self, _: &Visuals) -> [f32; 4] { Rgba::from(BG).to_array() }
+    fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+        FOCUS.store(ctx.input(|i| i.focused), SeqCst);
+        // Поки крок ішов, файл могли замінити: перечитуємо чергу.
+        let e = ENDS.load(SeqCst); if e != self.ends { self.ends = e; self.seen = u64::MAX; }
+        for o in self.open.values_mut() {
+            // Нотатка зберігається сама, навіть коли людина одразу перейшла в чат.
+            if o.typed.is_some_and(|t| t.elapsed() > Duration::from_millis(700)) { o.typed = None; o.live.lock().unwrap().save(); }
+            if o.typed.is_some() { ctx.request_repaint_after(Duration::from_millis(300)); }
+        }
+        self.sync(ctx);
+        while let Ok(p) = self.picked.1.try_recv() { match p {
+            Pick::Ask(k, i, p) => if let Some(o) = self.open.get_mut(&k) { if let Some(v) = o.live.lock().unwrap().values.get_mut(i) { *v = p.display().to_string(); } },
+            Pick::Root(d) => {
+                let d = if d.file_name().is_some_and(|n| n.eq_ignore_ascii_case("Klats")) { d } else { d.join("Klats") };
+                match Store::open(&d) { Err(e) => self.say(true, msg(&e)), Ok(s) => { self.store = Ok(s); self.set.root = d.clone(); let r = self.set.save(); self.check(r); self.open.clear(); self.sel = None; self.known = None; self.seen = 0; self.lists = Default::default(); self.kick = watch(d, self.lists.clone(), ctx.clone()); } }
+            }
+        } }
+        if self.busy() { ctx.request_repaint_after(Duration::from_millis(200)); }
+        if ctx.input(|i| i.viewport().close_requested()) { let _ = self.set.save(); for o in self.open.values_mut() { if o.typed.take().is_some() { o.live.lock().unwrap().save(); } } }
+        #[cfg(windows)] let tray = true;
+        #[cfg(not(windows))] let tray = crate::lin::TRAY.load(SeqCst);
+        if ctx.input(|i| i.viewport().close_requested()) && self.set.tray && tray && !self.quit {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose); VISIBLE.store(false, SeqCst);
+            #[cfg(windows)] crate::win::hide();
+            #[cfg(not(windows))] ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+            if !self.set.told { self.set.told = true; let _ = self.set.save(); notify(tr("Клац працює далі"), tr("Він біля годинника. Вийти можна через меню значка.")); }
+            return;
+        }
+        if ctx.input(|i| i.viewport().close_requested()) && self.busy() { ctx.send_viewport_cmd(ViewportCommand::CancelClose); self.closing = true; }
+        let drop: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
+        if let (false, Ok(st)) = (drop.is_empty(), self.store.clone()) { for f in drop { let r = Task::read(&f).and_then(|_| st.copy(&f, Place::Inbox, false)); if let Some(f) = self.check(r) { self.tab = 0; self.select((0, klats_core::task::id_of(&f))); } } let _ = self.kick.send(()); }
+        CentralPanel::default().frame(Frame::NONE.fill(BG)).show(ctx, |ui| {
+            let full = ui.max_rect();
+            if ctx.memory(|m| m.focused().is_none()) {
+                let t = ctx.input(|i| i.events.iter().find_map(|e| if let Event::Paste(t) = e { Some(t.clone()) } else { None }));
+                if let (Some(t), true) = (t, self.view == View::Task) { self.paste(t); }
+                if chord(ctx, Key::F) { self.aim = true; if full.width() < 600.0 { self.peek = true; } else { self.set.list = true; } }
+                if ctx.input(|i| i.key_pressed(Key::Escape)) { self.view = View::Task; self.peek = false; }
+            }
+            self.bar(ui);
+            let mut k = Cut(full.shrink(1.0)); k.top(BAR - 1.0);
+            let narrow = full.width() < 600.0;
+            if narrow && self.peek { self.side(ui, k.0); } else {
+            if !narrow && self.set.list { let r = k.left(SIDE); self.side(ui, r); }
+            let body = k.0.shrink2(vec2(12.0, 9.0));
+            let mut b = ui.new_child(UiBuilder::new().max_rect(body).id_salt("body")); b.set_clip_rect(k.0);
+            b.spacing_mut().item_spacing = vec2(6.0, 5.0);
+            if let Err(e) = &self.store { text(&mut b, &msg(e), font(14.0), RED); if self.view != View::Settings { self.view = View::Settings; } }
+            match self.view { View::Compose => self.compose(&mut b), View::Settings => { ScrollArea::vertical().id_salt("set").auto_shrink([false, false]).show(&mut b, |ui| self.settings(ui)); }, View::Task => match self.sel.clone() { Some(s) => self.task(&mut b, s), None => self.empty(&mut b, body) } }
+            }
+            let body = k.0;
+            if let Some((bad, s, t)) = &self.msg {
+                if t.elapsed() < Duration::from_secs(if *bad { 9 } else { 3 }) {
+                    let g = ui.painter().layout(s.clone(), font(13.5), TEXT, body.width() - 60.0); let sz = g.size() + vec2(32.0, 20.0);
+                    let r = Rect::from_min_size(pos2(body.center().x - sz.x / 2.0, full.bottom() - sz.y - 20.0), sz);
+                    let p = ctx.layer_painter(LayerId::new(Order::Foreground, Id::new("msg"))); p.rect(r, 9.0, RAISED, Stroke::new(1.0_f32, if *bad { RED } else { EDGE }), StrokeKind::Inside); p.galley(r.min + vec2(16.0, 10.0), g, TEXT);
+                    ctx.request_repaint_after(Duration::from_millis(300));
+                } else { self.msg = None; }
+            }
+            if !ctx.input(|i| i.viewport().maximized.unwrap_or(false)) { self.set.size = full.size().into(); }
+            edges(ui);
+        });
+        if self.closing {
+            if !self.busy() { self.closing = false; ctx.send_viewport_cmd(ViewportCommand::Close); }
+            Modal::new(Id::new("closing")).frame(Frame::NONE.fill(RAISED).corner_radius(12.0).stroke(Stroke::new(1.0_f32, EDGE)).inner_margin(22.0)).show(ctx, |ui| {
+                ui.set_width(380.0); text(ui, tr("Команда ще виконується"), bold(16.0), TEXT); text(ui, tr("Якщо закрити Клац, її буде зупинено."), font(13.5), DIM); ui.add_space(8.0);
+                ui.horizontal(|ui| { if btn(ui, tr("Зупинити й закрити"), Look::Bad, true) { for o in self.open.values_mut() { o.live.lock().unwrap().stop(); } } if btn(ui, tr("Не закривати"), Look::Main, true) { self.closing = false; self.quit = false; } });
+            });
+        }
+    }
+}

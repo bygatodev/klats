@@ -1,0 +1,148 @@
+//! Завдання: файл .toml із кроками або звичайний скрипт із коментарями вгорі.
+use crate::Res;
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Shell { Powershell, Pwsh, Cmd, Bash, Sh, Python, Wsl, Ssh, Manual }
+impl Shell {
+    pub const ALL: [Shell; 9] = [Shell::Powershell, Shell::Pwsh, Shell::Cmd, Shell::Bash, Shell::Sh, Shell::Python, Shell::Wsl, Shell::Ssh, Shell::Manual];
+    pub fn native() -> Self { if cfg!(windows) { Shell::Powershell } else { Shell::Bash } }
+    pub fn key(self) -> &'static str { match self { Shell::Powershell => "powershell", Shell::Pwsh => "pwsh", Shell::Cmd => "cmd", Shell::Bash => "bash", Shell::Sh => "sh", Shell::Python => "python", Shell::Wsl => "wsl", Shell::Ssh => "ssh", Shell::Manual => "manual" } }
+    pub fn name(self) -> &'static str { match self { Shell::Powershell => "PowerShell", Shell::Pwsh => "PowerShell 7", Shell::Cmd => "CMD", Shell::Bash => "Bash", Shell::Sh => "sh", Shell::Python => "Python", Shell::Wsl => "WSL", Shell::Ssh => "SSH", Shell::Manual => "Вручну" } }
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s.trim().to_lowercase().as_str() { "powershell" | "ps1" | "ps" | "posh" => Shell::Powershell, "pwsh" => Shell::Pwsh, "cmd" | "bat" | "batch" | "batchfile" | "dos" => Shell::Cmd, "bash" | "shell" | "console" | "zsh" => Shell::Bash, "sh" => Shell::Sh, "python" | "py" | "python3" => Shell::Python, "wsl" => Shell::Wsl, "ssh" => Shell::Ssh, "manual" => Shell::Manual, _ => return None })
+    }
+    pub fn ext(self) -> &'static str { match self { Shell::Powershell | Shell::Pwsh => "ps1", Shell::Cmd => "cmd", Shell::Python => "py", _ => "sh" } }
+    pub fn here(self) -> bool { match self { Shell::Powershell | Shell::Cmd | Shell::Wsl => cfg!(windows), Shell::Sh => cfg!(unix), _ => true } }
+}
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind { #[default] Text, Secret, Choice, File, Folder }
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ask {
+    pub id: String,
+    #[serde(default)] pub label: String,
+    #[serde(default)] pub kind: Kind,
+    #[serde(default)] pub default: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub options: Vec<String>,
+    #[serde(default, skip_serializing_if = "no")] pub optional: bool,
+}
+impl Ask { pub fn var(&self) -> String { format!("KLATS_{}", self.id.to_uppercase()) } }
+fn no(b: &bool) -> bool { !*b }
+fn zero(b: &u64) -> bool { *b == 0 }
+fn nul(b: &u16) -> bool { *b == 0 }
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Step {
+    #[serde(default)] pub title: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")] pub about: String,
+    #[serde(default = "Shell::native")] pub shell: Shell,
+    #[serde(default, skip_serializing_if = "no")] pub admin: bool,
+    /// Окреме вікно консолі: для програм, яким потрібен справжній термінал.
+    #[serde(default, skip_serializing_if = "no")] pub terminal: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")] pub cwd: String,
+    /// ssh: user@host; wsl: назва дистрибутива.
+    #[serde(default, skip_serializing_if = "String::is_empty")] pub host: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")] pub key: String,
+    /// Порт SSH; 0 означає типовий.
+    #[serde(default, skip_serializing_if = "nul")] pub port: u16,
+    /// Секунди; 0 означає без обмеження.
+    #[serde(default, skip_serializing_if = "zero")] pub timeout: u64,
+    /// Збій цього кроку не зупиняє «Виконати все».
+    #[serde(default, skip_serializing_if = "no")] pub may_fail: bool,
+    /// Коди виходу, що теж означають успіх (robocopy: 1..7).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub ok_codes: Vec<i32>,
+    #[serde(default, skip_serializing_if = "String::is_empty")] pub danger: String,
+    /// Файли й теки, які треба скопіювати перед кроком, щоб їх можна було повернути.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub backup: Vec<String>,
+    #[serde(default)] pub code: String,
+}
+impl Default for Step { fn default() -> Self { Step { title: String::new(), about: String::new(), shell: Shell::native(), admin: false, terminal: false, cwd: String::new(), host: String::new(), key: String::new(), port: 0, timeout: 0, may_fail: false, ok_codes: vec![], danger: String::new(), backup: vec![], code: String::new() } } }
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Task {
+    #[serde(skip)] pub id: String,
+    #[serde(skip)] pub hash: String,
+    #[serde(default)] pub title: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")] pub about: String,
+    /// Кроки PowerShell і Bash ідуть в одній консолі.
+    #[serde(default, skip_serializing_if = "no")] pub session: bool,
+    #[serde(default, rename = "ask", skip_serializing_if = "Vec::is_empty")] pub asks: Vec<Ask>,
+    #[serde(default, rename = "step")] pub steps: Vec<Step>,
+}
+pub const EXTS: [&str; 7] = ["toml", "ps1", "cmd", "bat", "sh", "bash", "py"];
+
+/// Для скриптів назва разом із розширенням: a.toml і a.ps1 різні завдання.
+pub fn id_of(p: &Path) -> String { let e = p.extension().is_some_and(|e| e.eq_ignore_ascii_case("toml")); if e { p.file_stem() } else { p.file_name() }.map(|s| s.to_string_lossy().into_owned()).unwrap_or_default() }
+impl Task {
+    pub fn read(p: &Path) -> Res<Task> {
+        let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let id = id_of(p);
+        if std::fs::metadata(p).map_err(|e| e.to_string())?.len() > 2_000_000 { return Err("Файл завдання завеликий.".into()); }
+        Self::parse(&id, &ext, &std::fs::read(p).map_err(|e| e.to_string())?)
+    }
+    pub fn parse(id: &str, ext: &str, raw: &[u8]) -> Res<Task> {
+        let s = std::str::from_utf8(raw.strip_prefix(b"\xef\xbb\xbf").unwrap_or(raw)).map_err(|_| "Файл не в UTF-8.".to_string())?.replace("\r\n", "\n");
+        let mut t = if ext == "toml" { toml::from_str::<Task>(&s).map_err(|e| format!("Помилка у файлі завдання: {e}"))? } else { script(&s, Shell::parse(ext).ok_or("Невідомий тип файлу.")?) };
+        t.id = id.into();
+        // Розширення входить у відбиток: той самий текст у .cmd і .ps1 робить різне.
+        t.hash = crate::hash(&[ext.as_bytes(), b"\0", raw].concat());
+        if t.title.trim().is_empty() { t.title = id.into(); }
+        let n = t.steps.len();
+        for (i, s) in t.steps.iter_mut().enumerate() { if s.title.trim().is_empty() { s.title = if n == 1 { t.title.clone() } else { crate::lang::tf("Крок {}", &[&(i + 1)]) }; } }
+        t.check()?;
+        Ok(t)
+    }
+    pub fn check(&self) -> Res<()> {
+        if self.steps.is_empty() { return Err("У завданні немає жодного кроку.".into()); }
+        for (i, s) in self.steps.iter().enumerate() {
+            let bad = |m: &str| Err(format!("Крок {}: {m}", i + 1));
+            if s.code.trim().is_empty() && s.shell != Shell::Manual { return bad("порожній code."); }
+            if s.shell == Shell::Ssh && (s.host.is_empty() || s.host.starts_with('-') || s.host.contains(char::is_whitespace)) { return bad("для ssh потрібен host, наприклад user@192.168.1.10."); }
+            if s.shell == Shell::Wsl && (s.host.starts_with('-') || s.host.contains(char::is_whitespace)) { return bad("неправильна назва дистрибутива."); }
+            if s.admin && matches!(s.shell, Shell::Ssh | Shell::Wsl | Shell::Manual) { return bad("admin тут не діє, використайте sudo в самій команді."); }
+            if s.terminal && matches!(s.shell, Shell::Wsl | Shell::Manual) { return bad("terminal для цього типу не підтримується."); }
+        }
+        for a in &self.asks {
+            if a.id.is_empty() || !a.id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') { return Err(format!("Поле «{}»: id лише з латинських літер, цифр і _.", a.id)); }
+            if ["SCRIPT", "FILES", "LOG", "RC", "TOKEN", "RUN", "WINDOW"].contains(&a.id.to_uppercase().as_str()) || self.asks.iter().filter(|b| b.var() == a.var()).count() > 1 { return Err(format!("Поле «{}»: такий id зайнятий.", a.id)); }
+            if a.kind == Kind::Choice && a.options.is_empty() { return Err(format!("Поле «{}»: порожні options.", a.id)); }
+        }
+        Ok(())
+    }
+    pub fn to_toml(&self) -> Res<String> { toml::to_string_pretty(self).map_err(|e| e.to_string()) }
+}
+/// Скрипт: перші рядки-коментарі «# title: …», «rem title: …», «:: admin: yes».
+fn script(s: &str, shell: Shell) -> Task {
+    let (mut t, mut st) = (Task::default(), Step { shell, code: s.into(), ..Default::default() });
+    for l in s.lines().take(20) {
+        let l = l.trim();
+        if l.is_empty() || l.starts_with("#!") || l.eq_ignore_ascii_case("@echo off") { continue; }
+        let low = l.to_lowercase();
+        let Some(b) = l.strip_prefix('#').or_else(|| l.strip_prefix("::")).or_else(|| if low.starts_with("@rem ") { l.get(5..) } else if low.starts_with("rem ") { l.get(4..) } else { None }) else { break };
+        let Some((k, v)) = b.split_once(':') else { continue };
+        let v = v.trim();
+        let yes = matches!(v.to_lowercase().as_str(), "yes" | "true" | "1" | "так");
+        match k.trim().to_lowercase().as_str() { "title" => t.title = v.into(), "about" => t.about = v.into(), "admin" => st.admin = yes, "terminal" => st.terminal = yes, "cwd" => st.cwd = v.into(), "danger" => st.danger = v.into(), "timeout" => st.timeout = v.parse().unwrap_or(0), _ => {} }
+    }
+    t.steps.push(st);
+    t
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn toml_and_scripts() {
+        let t = Task::parse("a", "toml", "title='Т'\n[[ask]]\nid='host'\n[[step]]\nshell='cmd'\ncode='''\ndir \"C:\\x\"\n'''\n[[step]]\nshell='manual'\nabout='Вийми диск'".as_bytes()).unwrap();
+        assert_eq!((t.steps.len(), t.steps[0].code.as_str(), t.asks[0].var().as_str()), (2, "dir \"C:\\x\"\n", "KLATS_HOST"));
+        let back = Task::parse("a", "toml", t.to_toml().unwrap().as_bytes()).unwrap();
+        assert_eq!(back.steps, t.steps);
+        let t = Task::parse("b", "ps1", "\u{feff}# title: Привіт\r\n# admin: yes\r\nGet-Date".as_bytes()).unwrap();
+        assert!(t.steps[0].admin && t.title == "Привіт" && t.steps[0].title == "Привіт");
+        assert_ne!(Task::parse("b", "cmd", b"dir").unwrap().hash, Task::parse("b", "ps1", b"dir").unwrap().hash);
+        for bad in ["title='x'", "[[step]]\ncode=''", "[[step]]\ncode='x'\ntypo=1", "[[step]]\nshell='ssh'\nhost='-oProxyCommand=x'\ncode='x'", "[[ask]]\nid='a b'\n[[step]]\ncode='x'"] { assert!(Task::parse("c", "toml", bad.as_bytes()).is_err(), "{bad}"); }
+    }
+}

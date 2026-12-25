@@ -1,0 +1,10 @@
+[package]
+name = "klats-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Вигляд, спільний із Хортом"
+[dependencies]
+klats-core = { path = "../core" }
+egui = { version = "0.33", default-features = false }

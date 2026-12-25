@@ -1,0 +1,8 @@
+* text=auto
+*.sh text eol=lf
+*.py text eol=lf
+assets/CLAUDE.md text eol=lf
+*.rgba binary
+*.ttf binary
+*.png binary
+*.ico binary

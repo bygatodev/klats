@@ -1,0 +1,16 @@
+[workspace]
+resolver = "2"
+members = ["crates/core", "crates/ui", "app"]
+exclude = ["vendor/eframe", "crates/setup"]
+[workspace.package]
+version = "0.5.0"
+edition = "2021"
+license = "Apache-2.0"
+authors = ["gato"]
+[patch.crates-io]
+eframe = { path = "vendor/eframe" }
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 4
+strip = true

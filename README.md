@@ -1,0 +1,114 @@
+<p align="center"><img src="assets/logo.svg" width="128" alt=""></p>
+<h1 align="center">Klats</h1>
+<p align="center">A queue of commands from Claude. You see the code and press Run, the output goes back by itself.<br><a href="README.uk.md">Українською</a></p>
+<p align="center"><a href="https://github.com/bygatodev/klats/releases/latest/download/klats-setup.exe"><img src="docs/download.png" width="270" alt="Download Klats for Windows"></a> <a href="https://github.com/bygatodev/klats/releases/latest/download/klats.deb"><img src="docs/get-deb.png" width="270" alt="Download the .deb package"></a> <a href="https://github.com/bygatodev/klats/releases/latest/download/klats-linux.tar.gz"><img src="docs/get-linux.png" width="270" alt="Download for other Linux"></a></p>
+<p align="center"><a href="#install">How to install</a> · <a href="https://github.com/bygatodev/klats/releases">What's new and all versions</a></p>
+
+![A task waiting in Klats](docs/review.png)
+
+| **A second question before a risky step** | **Answer a program right under its output** |
+| --- | --- |
+| ![](docs/danger.png) | ![](docs/answer.png) |
+| **What went wrong and what to do next** | **Ask Claude before you run anything** |
+| ![](docs/failed.png) | ![](docs/ask.png) |
+
+*Klats* (клац) is the Ukrainian word for a click: Claude suggests, your click runs it.
+
+The interface is in English and Ukrainian. It follows the system language and can be switched in settings.
+
+## Why
+
+Claude often asks you to paste commands into a terminal and copy the output back. With Klats it puts them in a queue instead. You read the code, press one button, and Claude sees the result in the same chat.
+
+**Nothing runs by itself.** Claude can only add tasks and read results. Every run starts with your click.
+
+## What it does
+
+- Shows all the code before it runs and highlights the commands that delete, overwrite or switch something off
+- Lets you ask Claude about a task before running it, the answer comes to the chat
+- Tells you whether Claude has received the result
+- Runs PowerShell, CMD, Bash, Python, WSL and SSH, one step at a time or all in a row
+- Asks for administrator rights only for the steps that need them
+- Notices when a program waits for an answer, offers Yes and No, hides passwords
+- Copies files before a step, so you can restore them with one button
+- Lets you edit the code, skip a step or decline the task
+- Keeps history and saves tasks you want to run again
+- Sits next to the clock and tells you about new tasks and finished work
+- Works without a window on Linux servers: `klats list`, `klats run`, `klats watch`
+
+## Install
+
+All files are in the [latest release](https://github.com/bygatodev/klats/releases/latest), for 64-bit x86 computers.
+
+| System | File | How |
+| --- | --- | --- |
+| Windows 10 and 11 | [klats-setup.exe](https://github.com/bygatodev/klats/releases/latest/download/klats-setup.exe) | Run it. Administrator rights are not needed |
+| Ubuntu, Zorin, Mint, Debian | [klats.deb](https://github.com/bygatodev/klats/releases/latest/download/klats.deb) | `sudo apt install ./klats.deb` |
+| Other Linux | [klats-linux.tar.gz](https://github.com/bygatodev/klats/releases/latest/download/klats-linux.tar.gz) | Unpack and run `./install.sh`. Remove with `./install.sh --remove` |
+
+The program is not signed with a paid certificate, so SmartScreen may show a warning. If you would rather not trust a ready-made file, build it from source as described below. Checksums are in `SHA256SUMS.txt`.
+
+Tested on Windows 11 and in test environments for Linux. If the icon next to the clock or anything else does not work on your desktop, please [open an issue](https://github.com/bygatodev/klats/issues).
+
+## Connect Claude
+
+**Claude Desktop.** Press **Connect Claude** in Klats, quit Claude Desktop from its icon next to the clock, open it again and start a new chat. Klats adds one entry to Claude's settings file and keeps a copy of that file.
+
+**Claude Code.** Settings → **Command for Claude Code** copies a command, run it in a terminal.
+
+**Other programs with MCP support.** Settings → **For other programs** copies the settings in the common `mcpServers` form. Klats is tested with Claude only.
+
+**Without a connection.** Settings → **Phrase for the chat**: Claude works through the `Documents/Klats` folder if it has access to it. Or press **+** and paste any answer from Claude, the code blocks become steps.
+
+Then just ask, for example: "Show free disk space through Klats".
+
+## Security
+
+- Tasks never start by themselves, and there is no setting that allows it
+- The code that runs is the code on the screen. If the task file changes, the button is locked for a moment and the change is shown
+- Hidden characters in the code are made visible
+- Passwords from task fields and password prompts are masked in the output and not written to disk
+- No telemetry, and Klats itself does not go online. Your commands may, and Claude receives their output
+
+The list of dangerous commands is a hint, not protection: read the code. More in [SECURITY.md](SECURITY.md).
+
+## Keys
+
+| Action | Keys |
+| --- | --- |
+| Run | Ctrl+Enter |
+| Paste a command | Ctrl+V |
+| Next and previous task | Down, Up |
+| Search | Ctrl+F |
+| Back | Esc |
+
+## Build
+
+On Linux (Ubuntu, Debian or WSL) you need Rust (rustup.rs), mingw-w64 and zig:
+
+    rustup target add x86_64-pc-windows-gnu
+    sudo apt install gcc-mingw-w64-x86-64
+    pip install ziglang cargo-zigbuild
+    bash build.sh
+
+The result for both systems is in `out`. Tests: `cargo test --workspace`.
+
+## Code
+
+| Folder | What is inside |
+| --- | --- |
+| `app` | The window, the icon next to the clock, the terminal mode |
+| `crates/core` | Tasks, running, administrator rights, results, the connection to Claude (MCP) |
+| `crates/ui` | Shared look |
+| `crates/setup` | Windows installer |
+| `assets/CLAUDE.md` | Task format, Claude reads it |
+| `tools`, `docs` | Icons, third-party licences, release files, pictures |
+| `vendor/eframe` | eframe with [two small changes](vendor/eframe/CHANGES.md) |
+
+All interface text is in `crates/core/src/words.rs`; a test checks that nothing is left untranslated. Steps for a new version are in [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Licence
+
+Copyright 2026 gato. Licensed under the [Apache License 2.0](LICENSE). If you redistribute Klats or a modified version, keep the attribution in [NOTICE](NOTICE). Third-party licences are in [LICENSES.txt](LICENSES.txt).
+
+Klats is an independent project, not affiliated with Anthropic. Claude is a trademark of Anthropic.
