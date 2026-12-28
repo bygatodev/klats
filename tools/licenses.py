@@ -33,6 +33,7 @@ for (name, version), p in sorted(found.items()):
 out = ["Клац використовує відкриті бібліотеки. Нижче їхні ліцензії.\nKlats uses open-source libraries. Their licences are below.\n"]
 out.append("=== Шрифт / Font: Inter (SIL OFL 1.1) ===\n" + (ROOT / "assets/OFL.txt").read_text("utf-8").strip() + "\n")
 out.append("=== Шрифт / Font: DejaVu Sans Mono ===\n" + (ROOT / "assets/DejaVu-LICENSE.txt").read_text("utf-8").strip() + "\n")
+out.append("=== ZXing core 3.5.3, застосунок для Android / the Android app ===\nCopyright 2007 ZXing authors. Apache License 2.0: LICENSE, http://www.apache.org/licenses/LICENSE-2.0\n")
 for t, names in sorted(texts.items(), key=lambda x: x[1][0].lower()): out.append("=== " + ", ".join(dict.fromkeys(names)) + " ===\n" + t + "\n")
 if bare:
     out.append("=== Без окремого файлу ліцензії / No separate licence file ===\n" + "\n".join(f"{p['name']} {p['version']}: {p['license']}, {', '.join(p['authors']) or 'authors: see repository'}, {p['repository'] or ''}" for p in bare) + "\n")

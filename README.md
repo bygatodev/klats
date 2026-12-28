@@ -79,9 +79,22 @@ An Android phone is easier: switch USB debugging on, connect the cable, press **
 
 Then ask: "Through Klats check the disks on the NAS". The task waits in Klats as usual, and the button says **Run on “NAS”**. If you press **Stop** or the connection is lost, the step stops on the device too. On a Windows computer the steps run in PowerShell.
 
+## Approve from the phone
+
+Klats for Android shows the same tasks with the same code, so you can approve them away from the computer.
+
+1. Install `klats.apk` from the [latest release](https://github.com/bygatodev/klats/releases/latest) on a phone with Android 10 or newer. The phone needs a screen lock.
+2. On the computer open **Settings → Klats on the phone**, switch it on and press **Add a phone**.
+3. In the app press **Scan the code**.
+
+A notification comes with each new task. Read it, press **Run** and confirm with your fingerprint or PIN. You can also stop a task, decline it, answer a program or write to Claude.
+
+The phone talks to the computer directly, without anyone's server, so both must be in the same network. Away from home use a VPN such as Tailscale or WireGuard on both. Do not open a port on the router: Klats answers only to private addresses.
+
 ## Security
 
 - Tasks never start by themselves, and there is no setting that allows it
+- A run from the phone is signed with a key that the phone releases only after your fingerprint or PIN, for exactly the text you saw
 - The code that runs is the code on the screen. If the task file changes, the button is locked for a moment and the change is shown
 - Hidden characters in the code are made visible
 - Files that Claude attaches to a task are shown with their text

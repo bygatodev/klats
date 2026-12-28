@@ -12,7 +12,7 @@ impl St {
     pub fn bad(self) -> bool { matches!(self, St::Failed | St::Stopped | St::Timeout | St::Error) }
 }
 #[derive(Default)]
-struct Shared { screen: Screen, end: Option<End> }
+struct Shared { screen: Screen, end: Option<End>, part: Option<(u64, u64)> }
 pub struct Run { pub code: String, pub st: St, pub exit: Option<i32>, pub why: String, pub secs: f32, pub at: String, shared: Arc<Mutex<Shared>>, pub past: Vec<Past>, pub copy: Option<std::path::PathBuf>, fresh_copy: Arc<Mutex<Option<std::path::PathBuf>>>, ctl: Option<Sender<Ctl>>, t0: Instant, cache: (u64, bool, String), quiet: (u64, Instant), said: u64, told: u64 }
 /// Попередній запуск того самого кроку.
 #[derive(Clone, Serialize, Deserialize)]
@@ -36,6 +36,8 @@ impl Run {
         if self.said == v || self.quiet.1.elapsed() < after { return None; }
         want(self.tail(48_000).1)
     }
+    /// Файл у дорозі: скільки пройшло і скільки всього.
+    pub fn part(&self) -> Option<(u64, u64)> { self.shared.lock().unwrap().part.filter(|p| p.0 > 0 || p.1 > 0) }
     pub fn input_secret(&mut self, s: &str) { self.shared.lock().unwrap().screen.hide(s); self.input(s); }
     pub fn input(&mut self, s: &str) { self.said = self.shared.lock().unwrap().screen.version; if let Some(c) = &self.ctl { let _ = c.send(Ctl::Input(s.into())); } }
     pub fn stop(&self) { if let Some(c) = &self.ctl { let _ = c.send(Ctl::Stop); } }
@@ -44,19 +46,20 @@ impl Run {
 #[derive(Serialize, Deserialize)]
 struct SavedRun { code: String, st: St, exit: Option<i32>, why: String, secs: f32, at: String, out: String, #[serde(default)] past: Vec<Past>, #[serde(default)] copy: Option<std::path::PathBuf> }
 #[derive(Serialize, Deserialize)]
-struct Saved { hash: String, note: String, #[serde(default)] question: String, #[serde(default)] stamp: String, declined: bool, #[serde(default)] values: Vec<String>, runs: Vec<SavedRun> }
+struct Saved { hash: String, note: String, #[serde(default)] question: String, #[serde(default)] stamp: String, declined: bool, #[serde(default)] by: String, #[serde(default)] values: Vec<String>, runs: Vec<SavedRun> }
 
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 pub struct Live { pub task: Task, pub values: Vec<String>, pub runs: Vec<Run>, pub note: String, /// Питання до Claude, надіслане замість запуску або після нього.
-    pub question: String, pub stamp: String, pub declined: bool, pub chain: bool, /// Паролі sudo для пристроїв: лише в пам'яті, доки завдання відкрите.
+    pub question: String, pub stamp: String, pub declined: bool, /// Телефон, із якого запустили востаннє; порожньо, якщо з вікна.
+    pub by: String, pub chain: bool, /// Паролі sudo для пристроїв: лише в пам'яті, доки завдання відкрите.
     pub keys: Vec<(String, String)>, bring: Option<(usize, std::sync::mpsc::Receiver<Result<(), End>>, Sender<Ctl>)>, via: Via, store: Store, wake: Wake, saved: Instant, pub trouble: Option<String>, sessions: Vec<(Shell, crate::session::Session)> }
 
 impl Live {
     pub fn new(store: &Store, task: Task, via: Via, wake: Wake, load: bool) -> Self {
         let values = task.asks.iter().map(|a| if a.kind == Kind::Choice && a.default.is_empty() { a.options[0].clone() } else { a.default.clone() }).collect();
-        let mut l = Live { runs: task.steps.iter().map(Run::new).collect(), values, note: String::new(), question: String::new(), stamp: String::new(), declined: false, chain: false, keys: vec![], bring: None, via, store: store.clone(), wake, saved: Instant::now(), trouble: None, sessions: vec![], task };
+        let mut l = Live { runs: task.steps.iter().map(Run::new).collect(), values, note: String::new(), question: String::new(), stamp: String::new(), declined: false, by: String::new(), chain: false, keys: vec![], bring: None, via, store: store.clone(), wake, saved: Instant::now(), trouble: None, sessions: vec![], task };
         if let Some(s) = std::fs::read(store.state(&l.task.id)).ok().filter(|_| load).and_then(|b| serde_json::from_slice::<Saved>(&b).ok()).filter(|s| s.hash == l.task.hash && s.runs.len() == l.runs.len()) {
-            l.note = s.note; l.question = s.question; l.stamp = s.stamp; l.declined = s.declined;
+            l.note = s.note; l.question = s.question; l.stamp = s.stamp; l.declined = s.declined; l.by = s.by;
             if s.values.len() == l.values.len() { for (i, v) in s.values.into_iter().enumerate() { if l.task.asks[i].kind != Kind::Secret { l.values[i] = v; } } }
             for (r, s) in l.runs.iter_mut().zip(s.runs) {
                 r.code = s.code; r.exit = s.exit; r.why = s.why; r.secs = s.secs; r.at = s.at; r.past = s.past;
@@ -85,6 +88,13 @@ impl Live {
     }
     pub fn edited(&self, i: usize) -> bool { self.runs[i].code.trim_matches('\n') != self.task.steps[i].code.trim_matches('\n') }
     pub fn risks(&self, i: usize) -> Vec<String> { let d = &self.task.steps[i].danger; let mut v: Vec<String> = if d.is_empty() { vec![] } else { vec![d.clone()] }; v.extend(risk::find(&self.runs[i].code).into_iter().chain(self.task.files.iter().flat_map(|f| risk::find(&f.text))).map(String::from)); let mut o: Vec<String> = vec![]; for x in v { if !o.contains(&x) { o.push(x); } } o }
+    pub fn level(&self, i: usize) -> risk::Level { risk::level(&self.task.steps[i], &self.runs[i].code) }
+    /// Найсильніше, що робить завдання. Один невідомий крок уже не дає сказати «лише читає».
+    pub fn level_all(&self) -> risk::Level { (0..self.runs.len()).filter(|i| !self.task.steps[*i].shell.by_hand()).map(|i| self.level(i)).fold(risk::Level::Reads, |a, b| if b > a { b } else { a }) }
+    /// Пояснення до невдалого кроку.
+    pub fn help(&self, i: usize) -> Option<crate::help::Help> { let r = &self.runs[i]; if !r.st.bad() { return None; } let (_, t) = self.runs[i].shared.lock().unwrap().screen.end(4000); crate::help::explain(r.st, r.exit, &r.why, &t, self.level(i), r.copy.is_some()) }
+    /// Скільки кроків зроблено і який наступний потребує уваги.
+    pub fn progress(&self) -> (usize, Option<usize>) { (self.runs.iter().filter(|r| matches!(r.st, St::Ok | St::Skipped)).count(), (0..self.runs.len()).find(|i| !matches!(self.runs[*i].st, St::Ok | St::Skipped) && !(self.runs[*i].st.bad() && self.task.steps[*i].may_fail))) }
     /// Незаповнені поля.
     pub fn missing(&self) -> Option<String> { self.task.asks.iter().zip(&self.values).find(|(a, v)| !a.optional && v.trim().is_empty()).map(|(a, _)| if a.label.is_empty() { a.id.clone() } else { a.label.clone() }) }
     pub fn run(&mut self, i: usize) -> Res<()> {
@@ -105,7 +115,7 @@ impl Live {
         // У спільній консолі набір змінних має бути однаковий для всіх кроків: інший набір означав би нову консоль без уже створених змінних.
         if self.task.session || self.runs[i].code.contains("PULT_") { let old: Vec<_> = env.iter().filter_map(|(k, v)| Some((format!("PULT_{}", k.strip_prefix("KLATS_")?), v.clone()))).collect(); env.extend(old); }
         let secrets = self.task.asks.iter().zip(&self.values).filter(|(a, _)| a.kind == Kind::Secret).map(|(_, v)| v.clone()).chain(self.keys.iter().map(|k| k.1.clone())).filter(|k| !k.is_empty()).collect();
-        let sh = Arc::new(Mutex::new(Shared { screen: Screen::new(secrets), end: None }));
+        let sh = Arc::new(Mutex::new(Shared { screen: Screen::new(secrets), end: None, part: None }));
         let session = (self.task.session && crate::session::fits(s.shell) && !s.terminal).then(|| { if let Some(x) = self.sessions.iter().find(|x| x.0 == s.shell) { x.1.clone() } else { let x = crate::session::Session::default(); self.sessions.push((s.shell, x.clone())); x } });
         // Консоль почнеться заново (Клац закривали, крок зупинили, змінили поле), а попередні кроки щось у ній лишили: кажемо про це одразу.
         if session.as_ref().is_some_and(|x| !x.alive(&env)) && self.runs[..i].iter().zip(&self.task.steps).any(|(r, p)| r.st == St::Ok && p.shell == s.shell && !p.terminal) {
@@ -127,7 +137,7 @@ impl Live {
         job.up = s.upload.iter().map(|c| (own(&c.from), c.to.clone())).collect();
         job.down = s.download.iter().map(|c| { let n = crate::far::name_of(&c.from); let p = if c.to.trim().is_empty() { files.join(&n) } else { let p = own(&c.to); if p.is_dir() || c.to.ends_with(['/', '\\']) { p.join(&n) } else { p } }; let ours = p.starts_with(&files) && !p.components().any(|x| x == std::path::Component::ParentDir); (c.from.trim().into(), p, ours) }).collect();
         r.ctl = Some(run::start(job, s.admin, self.via, before, session, move |e| {
-            { let mut g = sh.lock().unwrap(); match e { Ev::Out(b) => g.screen.feed(&b), Ev::End(e) => { g.screen.flush(); g.end = Some(e); } } }
+            { let mut g = sh.lock().unwrap(); match e { Ev::Out(b) => { g.part = None; g.screen.feed(&b) } Ev::Part(a, b) => { if g.part == Some((a, b)) { return; } g.part = Some((a, b)); } Ev::End(e) => { g.screen.flush(); g.end = Some(e); } } }
             wake();
         }));
         self.declined = false; self.question.clear();
@@ -203,6 +213,7 @@ impl Live {
         let (n, mut logs) = (if short { 6_000 } else { 12_000 }, vec![]);
         let mut o = format!("# {}\n\n- task: {}\n- status: {}\n- machine: {} ({})\n- updated: {}\n", self.task.title, self.task.id, self.status(), machine_name(), std::env::consts::OS, if self.stamp.is_empty() { now("%Y-%m-%d %H:%M:%S%.6f") } else { self.stamp.clone() });
         if crate::elevate::elevated() { o += "- rights: every step runs as administrator\n"; }
+        if !self.by.is_empty() { o += &format!("- started from: the user's phone, {}\n", self.by); }
         for (a, v) in self.task.asks.iter().zip(&self.values) { o += &format!("- input {}: {}\n", a.id, if a.kind == Kind::Secret { if v.is_empty() { "(empty)" } else { "(hidden)" } } else { v }); }
         let v = crate::shot::of(&self.store, &self.task.id); if !v.is_empty() { o += &format!("- pictures from the user: {}\n", v.join(", ")); }
         if !self.question.is_empty() { o += &format!("\n## Question from the user\n\n{}\n", self.question); }
@@ -229,7 +240,7 @@ impl Live {
         let r = (|| -> Res<()> {
             let (text, logs) = self.report_logs(false);
             for (i, t) in logs { write(&self.store.root.join("results").join(format!("{}.{}.log", self.task.id, i + 1)), t.as_bytes())?; }
-            let s = Saved { hash: self.task.hash.clone(), note: self.note.clone(), question: self.question.clone(), stamp: self.stamp.clone(), declined: self.declined, values: self.task.asks.iter().zip(&self.values).map(|(a, v)| if a.kind == Kind::Secret { String::new() } else { v.clone() }).collect(), runs: self.runs.iter().map(|r| SavedRun { code: r.code.clone(), st: r.st, exit: r.exit, why: r.why.clone(), secs: r.elapsed(), at: r.at.clone(), out: squeeze(&r.text(), 200_000).1, past: r.past.clone(), copy: r.copy.clone() }).collect() };
+            let s = Saved { hash: self.task.hash.clone(), note: self.note.clone(), question: self.question.clone(), stamp: self.stamp.clone(), declined: self.declined, by: self.by.clone(), values: self.task.asks.iter().zip(&self.values).map(|(a, v)| if a.kind == Kind::Secret { String::new() } else { v.clone() }).collect(), runs: self.runs.iter().map(|r| SavedRun { code: r.code.clone(), st: r.st, exit: r.exit, why: r.why.clone(), secs: r.elapsed(), at: r.at.clone(), out: squeeze(&r.text(), 200_000).1, past: r.past.clone(), copy: r.copy.clone() }).collect() };
             write(&self.store.state(&self.task.id), &serde_json::to_vec(&s).map_err(|e| e.to_string())?)?;
             write(&self.store.result(&self.task.id), text.as_bytes())
         })();

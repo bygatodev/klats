@@ -1,0 +1,18 @@
+plugins { id 'com.android.application' version '8.13.0' }
+// Версія та сама, що й у програми для комп'ютера.
+def ver = (file('../../Cargo.toml').text =~ /(?m)^version = "([\d.]+)"/)[0][1]
+def n = ver.tokenize('.')*.toInteger()
+android {
+    namespace 'io.github.bygatodev.klats'
+    compileSdk 36
+    defaultConfig { applicationId 'io.github.bygatodev.klats'; minSdk 29; targetSdk 36; versionCode n[0] * 10000 + n[1] * 100 + n[2]; versionName ver }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+    buildTypes {
+        // Пробна стоїть поруч зі справжньою, має власні ключі й підписана пробним ключем.
+        debug { applicationIdSuffix '.proba'; versionNameSuffix '-proba'; resValue 'string', 'app', 'Клац проба'; debuggable false; minifyEnabled true; shrinkResources true; proguardFiles getDefaultProguardFile('proguard-android-optimize.txt') }
+        release { resValue 'string', 'app', 'Klats'; minifyEnabled true; shrinkResources true; proguardFiles getDefaultProguardFile('proguard-android-optimize.txt') }
+    }
+    dependenciesInfo { includeInApk false; includeInBundle false }
+    lint { abortOnError true; checkReleaseBuilds true; disable 'GradleDependency', 'NewerVersionAvailable', 'AndroidGradlePluginVersion', 'OldTargetApi' }
+}
+dependencies { implementation 'com.google.zxing:core:3.5.3' }

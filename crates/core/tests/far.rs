@@ -19,7 +19,7 @@ fn windows_and_phone() {
     let bytes: Vec<u8> = (0..700_001u32).map(|i| (i * 7 % 256) as u8).collect();
 
     // Телефон: adb передає команду оболонці, як це робить справжній.
-    tool(&bin.join("adb"), &format!("#!/bin/bash\nif [ \"$1\" = devices ]; then printf 'List of devices attached\\nSER1 device product:x model:Pixel_4\\nSER2 unauthorized\\n'; exit; fi\n[ \"$2\" = SER1 ] || {{ echo \"error: device '$2' not found\" >&2; exit 1; }}\nshift 4; cd /; export HOME='{}'; [ -e \"$HOME/crlf\" ] || exec sh -c \"$*\"\nset -o pipefail; perl -e '$|=1; while(sysread(STDIN,$b,65536)){{ if($b=~s/\\x1a.*//s){{print $b; last}} $b=~s/\\r\\n/\\n/g; print $b }}' | sh -c \"$*\" | perl -pe 's/\\n/\\r\\n/'\n", home.display()));
+    tool(&bin.join("adb"), &format!("#!/bin/bash\nif [ \"$1\" = devices ]; then printf 'List of devices attached\\nSER1 device product:x model:Pixel_4\\nSER2 unauthorized\\n'; exit; fi\n[ \"$2\" = SER1 ] || {{ echo \"error: device '$2' not found\" >&2; exit 1; }}\nexport HOME='{}'; T=\"$HOME/tmp\"; mkdir -p \"$T\"\nif [ \"$3\" = push ]; then cp \"$4\" \"${{5/\\/data\\/local\\/tmp/$T}}\"; exit; fi\nif [ \"$3\" = pull ]; then cp \"${{4/\\/data\\/local\\/tmp/$T}}\" \"$5\"; exit; fi\nshift 4; cd /; C=\"${{*//\\/data\\/local\\/tmp/\\'$T\\'}}\"; [ -e \"$HOME/crlf\" ] || exec sh -c \"$C\"\nset -o pipefail; perl -e '$|=1; while(sysread(STDIN,$b,65536)){{ if($b=~s/\\x1a.*//s){{print $b; last}} $b=~s/\\r\\n/\\n/g; print $b }}' | sh -c \"$C\" | perl -pe 's/\\n/\\r\\n/'\n", home.display()));
     let v = klats_core::far::phones().unwrap(); assert!(v.len() == 2 && v[0].ready && !v[1].ready && v[0].model == "Pixel 4");
     let phone = Device { name: "Pixel 4".into(), user: "shell".into(), host: "SER1".into(), via: "adb".into(), ..Device::new().unwrap() };
     let Found::Ready(phone) = device::probe(phone).unwrap() else { panic!() }; device::put(phone.clone()).unwrap();
@@ -36,7 +36,7 @@ fn windows_and_phone() {
     assert_eq!(l.runs[0].st, St::Ok, "{} {}", l.runs[0].why, l.runs[0].text()); assert!(std::fs::read(st.files(&l.task.id).join("я 1.bin")).unwrap() == bytes && std::fs::read(home.join("туди.bin")).unwrap() == bytes);
     assert_eq!(l.restore(0).unwrap(), None); let t = Instant::now(); while l.bringing().is_some() { l.poll(); assert!(t.elapsed().as_secs() < 20); std::thread::sleep(Duration::from_millis(20)); } assert!(l.trouble.is_none(), "{:?}", l.trouble); assert!(std::fs::read(home.join("нова тека/б'к.bin")).unwrap() == bytes);
     let mut l = task("pixel 4", "download=[{from='/нема'}]", ""); l.run(0).unwrap(); wait(&mut l, 20); assert!(l.runs[0].st == St::Error && l.runs[0].why.contains("No such") && std::fs::read_dir(st.files(&l.task.id)).map_or(0, |d| d.count()) == 0, "{}", l.runs[0].why);
-    std::fs::remove_file(home.join("crlf")).unwrap();
+    std::fs::remove_file(home.join("crlf")).unwrap(); assert_eq!(std::fs::read_dir(home.join("tmp")).unwrap().count(), 0, "тимчасове на телефоні лишилося");
 
     let Some(ps) = ["pwsh"].iter().find_map(|p| klats_core::run::find(p)).filter(|_| Path::new("/usr/sbin/sshd").exists()) else { eprintln!("немає pwsh або sshd, Windows пропущено"); return };
     tool(&bin.join("powershell.exe"), &format!("#!/bin/sh\nexec '{}' \"$@\"\n", ps.display())); let _ = std::fs::create_dir_all("/run/sshd");

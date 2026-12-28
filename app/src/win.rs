@@ -93,6 +93,13 @@ pub fn claude_front() -> bool {
 }
 pub fn explore(p: &str) -> bool { unsafe { ShellExecuteW(None, w!("open"), &wide(p), None, None, SW_SHOWNORMAL).0 as isize > 32 } }
 
+/// Дозволяє телефонам із домашньої мережі достукатися до Клаца. Правило лише для цієї програми й приватних адрес.
+pub fn open_port() -> Result<(), String> {
+    use std::os::windows::process::CommandExt; let me = exe(); let name = "Klats phone";
+    let has = std::process::Command::new("netsh").args(["advfirewall", "firewall", "show", "rule", &format!("name={name}"), "verbose"]).creation_flags(0x0800_0000).output().is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).to_lowercase().contains(&me.to_lowercase())); if has { return Ok(()); }
+    let a = format!("advfirewall firewall add rule name=\"{name}\" dir=in action=allow program=\"{me}\" enable=yes profile=any remoteip=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10");
+    let ok = unsafe { ShellExecuteW(None, w!("runas"), w!("netsh.exe"), &wide(&a), None, SW_HIDE).0 as isize > 32 }; if ok { Ok(()) } else { Err("Брандмауер Windows не дозволив з'єднання. Дозвольте Клац у його вікні або ввімкніть ще раз.".into()) }
+}
 // ---- встановлення
 fn exe() -> String { std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default() }
 fn hkcu() -> RegKey { RegKey::predef(HKEY_CURRENT_USER) }

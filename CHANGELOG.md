@@ -1,5 +1,19 @@
 # Changes
 
+## 0.11.0
+
+- Klats on an Android phone: read the code and approve tasks when you are away from the computer. The connection is direct and encrypted, each run is confirmed with a fingerprint or PIN
+- A failed step says what happened, whether anything was changed and what to do next
+- Each task and step is marked: only reads, changes files, changes the system
+- A summary at the top: how many steps are done, which one waits for you, and a button to it
+- Code without warnings is folded to its description, a click opens it
+- Drop files on the window: give them to Claude, add to a task or send to a device
+- File transfers show progress, speed and time left. Transfers to a phone over the cable are much faster
+- History search also looks in the output. A task from history repeats with one button
+- Report to a file without passwords, addresses and names
+- The list of devices shows which are connected
+- A one-minute tour for the first start
+
 ## 0.10.0
 
 - Show Claude a window or a part of the screen: choose it, look at the picture, press Send. Claude can also ask for a window in a step

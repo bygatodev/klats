@@ -15,6 +15,7 @@ exe = (OUT / "klats-setup.exe").read_bytes()
 # Опис для підпису: автор перетягує klats-setup.exe на klats-key.exe, і поруч з'являється klats-setup.sig.
 (OUT / "klats-setup.txt").write_text(f"klats-update 1\nversion {version}\nsize {len(exe)}\nsha256 {hashlib.sha256(exe).hexdigest()}\n{lines}\n", "utf-8", newline="\n")
 files = {"klats-setup.exe": "Windows 10 and 11", "klats.deb": "Ubuntu, Zorin, Mint, Debian", "klats-linux.tar.gz": "Other Linux, 64-bit"}
+EXTRA = "| `klats.apk` | Android 10 and newer, approve tasks from the phone |\n"
 (OUT / "SHA256SUMS.txt").write_text("".join(f"{hashlib.sha256((OUT / f).read_bytes()).hexdigest()}  {f}\n" for f in files), newline="\n")
-(OUT / "notes.md").write_text(news[1].strip() + "\n\n| File | For |\n| --- | --- |\n" + "".join(f"| `{f}` | {t} |\n" for f, t in files.items()) + "| `klats-setup.sig` | Signed description, installed copies use it to update |\n\n[Українською](https://github.com/bygatodev/klats/blob/main/README.uk.md)\n", "utf-8", newline="\n")
+(OUT / "notes.md").write_text(news[1].strip() + "\n\n| File | For |\n| --- | --- |\n" + "".join(f"| `{f}` | {t} |\n" for f, t in files.items()) + EXTRA + "| `klats-setup.sig` | Signed description, installed copies use it to update |\n\n[Українською](https://github.com/bygatodev/klats/blob/main/README.uk.md)\n", "utf-8", newline="\n")
 print("Klats", version); print((OUT / "SHA256SUMS.txt").read_text())

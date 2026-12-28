@@ -1,5 +1,6 @@
 //! Ключ оновлень Клаца. Працює лише на ПК автора: створює ключ і підписує випуск.
 //! Таємний ключ живе в KeePass, на диску лише на час підпису. Це звичайний файл без пароля: хто його має, той може випускати оновлення. Нікуди не надсилається.
+mod apk;
 use ed25519_compact::{KeyPair, Noise, PublicKey, SecretKey, Seed};
 use ring::{digest, rand::{SecureRandom, SystemRandom}};
 use std::{fs, io::{self, BufRead, Write}, path::{Path, PathBuf}};
@@ -57,14 +58,27 @@ fn release(exe: &Path) -> Res<()> {
     println!("\nГотово: {}\nДодайте цей файл до випуску на GitHub і натисніть Publish release. Потім видаліть ключ із диска: він лишається в KeePass.", out.display());
     Ok(())
 }
+/// Підписує застосунок для Android. Першого разу створює для нього окремий ключ.
+fn android(f: &Path) -> Res<()> {
+    let k = home().join("klats-android.key"); let b = fs::read(f).map_err(|e| e.to_string())?;
+    if !k.exists() {
+        println!("Ключа для Android у теці {} немає.\n\nЯкщо ви вже підписували Клац для Android, закрийте це вікно й збережіть туди klats-android.key із KeePass: з іншим ключем телефони не приймуть оновлення.\n", home().display());
+        if ask("Щоб створити НОВИЙ ключ, напишіть слово новий і натисніть Enter: ").to_lowercase() != "новий" { return Err("ключ не створено".into()); }
+        let t = apk::new()?; apk::read(&t)?; fs::create_dir_all(home()).and_then(|_| fs::write(&k, t)).map_err(|e| e.to_string())?;
+        println!("\nКлюч створено: {}\nТАЄМНИЙ. Прикріпіть його до запису в KeePass, збережіть базу, потім видаліть файл. У чат і на GitHub не кладіть.\n", k.display());
+    }
+    let (key, cert) = apk::read(&fs::read_to_string(&k).map_err(|e| e.to_string())?)?; let s = apk::sign(&b, &key, &cert)?; let out = f.with_file_name("klats.apk"); fs::write(&out, s).map_err(|e| e.to_string())?;
+    println!("Готово: {}\nВідбиток ключа (не таємний, його можна показати Claude): {}\n\nПотім видаліть ключ із диска: він лишається в KeePass.", out.display(), apk::print(&cert)); Ok(())
+}
 fn main() {
     #[cfg(windows)]
     { #[link(name = "kernel32")] extern "system" { fn SetConsoleOutputCP(c: u32) -> i32; fn SetConsoleCP(c: u32) -> i32; } unsafe { SetConsoleOutputCP(65001); SetConsoleCP(65001); } }
     println!("Ключ оновлень Клаца\n");
     let r = match std::env::args().nth(1) {
+        Some(f) if f.to_lowercase().ends_with(".apk") => android(Path::new(&f)),
         Some(f) => release(Path::new(&f)),
         None if !home().join("klats-update.key").exists() => create(),
-        None => release(Path::new(&ask("Ключ уже є. Щоб підписати випуск, перетягніть сюди klats-setup.exe і натисніть Enter: "))),
+        None => { let f = ask("Ключ уже є. Щоб підписати випуск, перетягніть сюди klats-setup.exe або klats-unsigned.apk і натисніть Enter: "); if f.to_lowercase().ends_with(".apk") { android(Path::new(&f)) } else { release(Path::new(&f)) } }
     };
     if let Err(e) = &r { println!("\nНе вийшло: {e}"); }
     ask("\nEnter, щоб закрити ");

@@ -20,6 +20,8 @@ pub struct Device {
     /// Порожньо: SSH. «adb»: телефон Android по кабелю, host тоді серійний номер.
     pub via: String,
 }
+/// Чи відповідає пристрій: лише відкриває порт, входу не пробує.
+pub fn near(d: &Device) -> bool { use std::net::ToSocketAddrs; let p = if d.port == 0 { 22 } else { d.port }; (d.host.as_str(), p).to_socket_addrs().is_ok_and(|v| v.take(3).any(|a| std::net::TcpStream::connect_timeout(&a, std::time::Duration::from_millis(1800)).is_ok())) }
 fn file() -> PathBuf { config_dir().join("devices.json") }
 /// Помилку читання показуємо: мовчки порожній список під час збереження стер би пристрої.
 pub fn load() -> Res<Vec<Device>> {

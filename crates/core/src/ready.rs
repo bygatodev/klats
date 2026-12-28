@@ -14,5 +14,14 @@ pub fn list() -> Vec<Task> {
     if crate::run::find("docker").is_some() { v.push(one("Контейнери Docker", "Які контейнери працюють і скільки місця займає Docker.", "docker ps -a --format \"table {{.Names}}\\t{{.Status}}\\t{{.Image}}\"\ndocker system df")); }
     v
 }
+/// Перше знайомство: нічого не змінює, а показує весь шлях від коду до відповіді Claude.
+pub fn first() -> Task {
+    let win = cfg!(windows); let step = |t: &'static str, a: &'static str, c: &str| Step { title: tr(t).into(), about: tr(a).into(), shell: Shell::native(), code: c.into(), ..Default::default() };
+    Task { title: tr("Знайомство з Клацом").into(), about: tr("Хвилина, щоб побачити, як усе працює. Нічого не змінює.").into(), steps: vec![
+        step("Код видно до запуску", "Опис каже, що зробить крок. Натисніть на назву кроку, щоб побачити код. Поки ви не натиснете «Виконати», нічого не відбувається.", if win { "Get-Date\n(Get-CimInstance Win32_OperatingSystem).Caption" } else { "date\nuname -sr" }),
+        step("Результат іде до Claude", "Під кроком з'явиться вивід. Те саме побачить Claude, копіювати нічого не треба.", if win { "Get-Volume | Where-Object DriveLetter | Format-Table DriveLetter, SizeRemaining, Size -AutoSize" } else { "df -h" }),
+        Step { title: tr("Спробуйте з Claude").into(), about: tr("Напишіть у чаті Claude: «Через Клац покажи вільне місце на дисках». Завдання з'явиться тут саме. Потім натисніть «Зроблено».").into(), shell: Shell::Manual, ..Default::default() },
+    ], ..Default::default() }
+}
 #[cfg(test)]
-mod tests { #[test] fn all_fit() { for t in super::list() { t.check().unwrap(); assert!(crate::risk::find(&t.steps[0].code).is_empty(), "{}", t.title); } } }
+mod tests { #[test] fn all_fit() { let f = super::first(); f.check().unwrap(); for s in &f.steps[..2] { assert_eq!(crate::risk::level(s, &s.code), crate::risk::Level::Reads, "{}", s.title); } for t in super::list() { t.check().unwrap(); assert!(crate::risk::find(&t.steps[0].code).is_empty(), "{}", t.title); } } }

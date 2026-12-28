@@ -1,12 +1,10 @@
-uk Можна показати Claude вікно або частину екрана: вибрали, побачили знімок, надіслали
-uk Пароль sudo й пароль пристрою вводяться просто в Клаці
-uk Копія файлів перед кроком працює і на пристроях
-uk Клац слухає плати на COM-порту
-uk Збережені завдання нагадують про себе щодня, щотижня або щомісяця
-uk Claude може додати до завдання файли, їхній текст видно до запуску
-en Show Claude a window or a part of the screen: choose it, see the picture, send it
-en The sudo password and the device password are typed in Klats
-en Files are copied before a step on devices too
-en Klats listens to boards on a COM port
-en Saved tasks remind you of themselves every day, week or month
-en Claude can attach files to a task, their text is shown before the run
+uk Клац на телефоні Android: підтвердження завдань відбитком пальця
+uk Помилка пояснює, що сталося, чи щось змінилося і що робити
+uk Позначки: лише читає, змінює файли, змінює систему
+uk Файли можна перетягнути у вікно й передати Claude або на пристрій
+uk Видно поступ передачі файлів, а телефон на кабелі працює швидше
+en Klats on an Android phone: approve tasks with a fingerprint
+en An error says what happened, whether anything changed and what to do
+en Marks: only reads, changes files, changes the system
+en Drop files on the window to give them to Claude or a device
+en File transfers show progress, and a phone on the cable is faster

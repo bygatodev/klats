@@ -14,7 +14,8 @@ pub struct Job { pub shell: Shell, pub code: String, pub cwd: String, pub env: V
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum End { Code(i32), Stopped, Timeout, Failed(String) }
 pub enum Ctl { Input(String), Stop }
-pub enum Ev { Out(Vec<u8>), End(End) }
+pub enum Ev { Out(Vec<u8>), End(End), /// Передача файлу: скільки байтів уже пройшло і скільки всього (0: невідомо).
+    Part(u64, u64) }
 /// Як просити права адміністратора в Linux: вікном (pkexec) чи в терміналі (sudo).
 #[derive(Clone, Copy, PartialEq)]
 pub enum Via { Window, Console }
@@ -406,7 +407,7 @@ mod tests {
     fn go(shell: Shell, code: &str, input: Option<&str>, stop: Option<u64>, timeout: u64) -> (End, String) {
         let s = Arc::new(Mutex::new(crate::screen::Screen::default())); let (tx, rx) = channel(); let s2 = s.clone();
         let st = Step { shell, timeout, ..Default::default() };
-        let c = start(Job::new(&st, code, vec![("KLATS_X".into(), "a'б $HOME".into())]), false, Via::Window, None, None, move |e| match e { Ev::Out(b) => s2.lock().unwrap().feed(&b), Ev::End(e) => { let _ = tx.send(e); } });
+        let c = start(Job::new(&st, code, vec![("KLATS_X".into(), "a'б $HOME".into())]), false, Via::Window, None, None, move |e| match e { Ev::Out(b) => s2.lock().unwrap().feed(&b), Ev::End(e) => { let _ = tx.send(e); } Ev::Part(..) => {} });
         if let Some(i) = input { c.send(Ctl::Input(i.into())).unwrap(); }
         if let Some(ms) = stop { std::thread::sleep(Duration::from_millis(ms)); c.send(Ctl::Stop).unwrap(); }
         let e = rx.recv_timeout(Duration::from_secs(20)).expect("end"); let t = s.lock().unwrap().text(); (e, t)

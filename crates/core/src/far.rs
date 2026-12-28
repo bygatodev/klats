@@ -84,6 +84,13 @@ fn phone_list(o: &str) -> Vec<Phone> {
     }).collect()
 }
 
+/// Застосунок Клаца на телефоні, під'єднаному кабелем: ставить його, якщо дали файл, і відкриває з кодом пари.
+pub fn pair_app(uri: &str, apk: Option<&Path>) -> Result<(), String> {
+    let v = phones().ok_or(NO_ADB)?; let p = v.iter().find(|p| p.ready).ok_or("Телефона немає на кабелі, або він не дозволив налагодження USB.")?; let run = |a: &[&std::ffi::OsStr], t| -> Result<String, String> { let mut c = Command::new(adb().ok_or(NO_ADB)?); c.arg("-s").arg(&p.serial).args(a); let (ok, o) = crate::device::talk(&mut c, "", t)?; if ok { Ok(o) } else { Err(o.trim().lines().last().unwrap_or("").to_string()) } };
+    if let Some(f) = apk { run(&["install".as_ref(), "-r".as_ref(), f.as_ref()], 180).map_err(|e| format!("Не вдалося встановити застосунок: {e}"))?; }
+    let list = run(&["shell".as_ref(), "pm list packages io.github.bygatodev.klats".as_ref()], 20)?; let app = list.lines().filter_map(|l| l.trim().strip_prefix("package:")).min_by_key(|n| n.len()).ok_or("На телефоні ще немає Клаца. Поставте klats.apk.")?;
+    let o = run(&["shell".as_ref(), format!("am start -a android.intent.action.VIEW -d {} {app}", quote(uri)).as_ref()], 20)?; if o.contains("Error") { return Err(format!("Телефон не відкрив Клац: {}", o.trim())); } Ok(())
+}
 // --- файли ---
 /// Повний шлях на пристрої для sh. Відносний рахуємо від домашньої теки, на телефоні від Download.
 fn place(d: &Device, p: &str) -> String {
@@ -103,42 +110,52 @@ fn pull_cmd(d: &Device, from: &str) -> String {
 }
 fn size(n: u64) -> String { if n < 10_000 { tf("{} Б", &[&n]) } else if n < 10_000_000 { tf("{} КБ", &[&(n / 1000)]) } else { tf("{} МБ", &[&(n / 1_000_000)]) } }
 pub(crate) fn name_of(p: &str) -> String { p.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or("").to_string() }
+/// Поступ передачі: скільки байтів уже є і скільки буде. Нуль означає, що кінця ще не видно.
+pub(crate) type Part<'a> = &'a dyn Fn(u64, u64);
+const QUIET: Part<'static> = &|_, _| {};
 /// Дані через той самий захищений канал, що й команди. Нічого, крім звичайних cat, tar або PowerShell, на пристрої не потрібно.
-struct Flow<'a> { d: &'a Device, cmd: String, first: Vec<u8>, input: Option<std::fs::File>, output: Option<&'a Path>, most: u64, secs: u64 }
-/// adb у Windows вважає дані текстом: дописує й викидає \r, а на байті 26 обриває файл. Тому з телефоном файли в обидва боки йдуть у Base64. Код завершення самої команди зберігається.
-fn stream(mut w: Flow, rx: &Receiver<Ctl>) -> Result<(), End> {
-    if w.d.via == "adb" && w.input.is_some() { w.cmd = format!("base64 -d | {}", w.cmd); }
-    let Some(to) = w.output.filter(|_| w.d.via == "adb") else { return flow(w, rx) };
-    let fail = |e: String| End::Failed(e); let mut c = to.as_os_str().to_owned(); c.push(".b64"); let c = PathBuf::from(c);
-    let cmd = format!("{{ {{ {{ {{ {}; echo $? >&3; }} | base64 >&4; }} 3>&1; }} | {{ read x; exit $x; }}; }} 4>&1", w.cmd); let most = w.most / 3 * 4 + w.most / 50;
-    let r = flow(Flow { cmd, most, output: Some(&c), ..w }, rx).and_then(|_| unbase(&c, to).map_err(fail)); let _ = std::fs::remove_file(&c); r
-}
-fn unbase(from: &Path, to: &Path) -> Result<(), String> {
-    use std::io::{Read, Write}; let e = |e: std::io::Error| e.to_string(); let bad = || "Файл дійшов не повністю.".to_string();
-    let mut i = std::fs::File::open(from).map_err(e)?; let mut o = std::io::BufWriter::new(std::fs::File::create(to).map_err(e)?); let (mut b, mut v) = (vec![0; 1 << 18], vec![]);
-    loop { let n = i.read(&mut b).map_err(e)?; v.extend(b[..n].iter().filter(|c| !c.is_ascii_whitespace())); let k = v.len() / 4 * 4; o.write_all(&STANDARD.decode(&v[..k]).map_err(|_| bad())?).map_err(e)?; v.drain(..k); if n == 0 { break; } }
-    if !v.is_empty() { return Err(bad()); } o.flush().map_err(e)
+struct Flow<'a> { d: &'a Device, cmd: String, first: Vec<u8>, input: Option<&'a Path>, output: Option<&'a Path>, most: u64, secs: u64, part: Part<'a> }
+/// adb у Windows вважає канал команди текстом: дописує й викидає \r, а на байті 26 обриває файл. Тому з телефоном файл іде окремо (push, pull) через тимчасове місце, а команда читає чи пише вже там.
+fn stream(w: Flow, rx: &Receiver<Ctl>) -> Result<(), End> {
+    if w.d.via != "adb" { return flow(w, rx); }
+    let fail = |e: String| End::Failed(e); let t = format!("/data/local/tmp/klats-{}", crate::random().map_err(fail)?); let (d, secs, part) = (w.d, w.secs, w.part);
+    let adb = |a: &[&std::ffi::OsStr]| -> Result<Command, End> { let mut c = Command::new(d.exe().map_err(End::Failed)?); c.arg("-s").arg(&d.host).args(a).stdin(Stdio::null()).stdout(Stdio::null()); Ok(c) };
+    let tidy = || { if let Ok(mut c) = adb(&["shell".as_ref(), "-T".as_ref(), format!("rm -f {t}").as_ref()]) { crate::run::detach(&mut c); let _ = c.stderr(Stdio::null()).status(); } };
+    if let Some(f) = w.input {
+        pump(adb(&["push".as_ref(), f.as_ref(), t.as_ref()])?, None, 0, secs, false, QUIET, rx).inspect_err(|_| tidy())?;
+        return flow(Flow { cmd: format!("( {} ) < {t}; c=$?; rm -f {t}; exit $c", w.cmd), input: None, ..w }, rx).inspect_err(|_| tidy());
+    }
+    let Some(to) = w.output else { return flow(w, rx) };
+    let lim = if w.most > 0 { format!("ulimit -f {}; ", w.most / 512) } else { String::new() };
+    let r = flow(Flow { cmd: format!("( {lim}{} ) > {t}", w.cmd), output: None, ..w }, rx).and_then(|_| pump(adb(&["pull".as_ref(), t.as_ref(), to.as_ref()])?, Some(to), 0, secs, false, part, rx)); tidy(); r
 }
 fn flow(w: Flow, rx: &Receiver<Ctl>) -> Result<(), End> {
     let fail = |e: String| End::Failed(e); let t = Temp::new().map_err(fail)?; let d = w.d;
-    let mut a = d.ready(&t.0, false).map_err(fail)?; a.push(w.cmd);
-    let mut c = Command::new(d.exe().map_err(fail)?); crate::run::clean(&mut c); crate::run::detach(&mut c);
-    // Без першого рядка файл іде напряму: так швидше.
-    let (first, input) = (w.first, w.input); let pipe = !first.is_empty(); let base = d.via == "adb" && input.is_some();
-    let inp = match &input { _ if pipe || base => Stdio::piped(), Some(f) => f.try_clone().map_err(|e| fail(e.to_string()))?.into(), None => Stdio::null() };
-    let out = match w.output { Some(p) => std::fs::File::create(p).map_err(|e| fail(e.to_string()))?.into(), None => Stdio::null() };
-    let mut p = c.args(a).stdin(inp).stdout(out).stderr(Stdio::piped()).spawn().map_err(|e| fail(e.to_string()))?; drop(c);
-    if let Some(mut i) = p.stdin.take() { std::thread::spawn(move || { use std::io::Write; if i.write_all(&first).is_ok() { if let Some(mut f) = input { if base { let mut e = base64::write::EncoderWriter::new(std::io::BufWriter::with_capacity(1 << 16, i), &STANDARD); if std::io::copy(&mut f, &mut e).is_ok() { let _ = e.finish(); } } else { let _ = std::io::copy(&mut f, &mut i); } } } }); }
+    let mut a = d.ready(&t.0, false).map_err(fail)?; a.push(w.cmd); let mut c = Command::new(d.exe().map_err(fail)?); c.args(a);
+    let f = match w.input { Some(p) => Some(std::fs::File::open(p).map_err(|e| fail(e.to_string()))?), None => None }; let all = f.as_ref().and_then(|f| f.metadata().ok()).map_or(0, |m| m.len());
+    c.stdout(match w.output { Some(p) => std::fs::File::create(p).map_err(|e| fail(e.to_string()))?.into(), None => Stdio::null() });
+    let pass = !w.first.is_empty(); let sent = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)); let feed = f.is_some() || pass; c.stdin(if feed { Stdio::piped() } else { Stdio::null() });
+    let (first, n) = (w.first, sent.clone()); let give = move |mut i: std::process::ChildStdin| { use std::io::{Read, Write}; if i.write_all(&first).is_err() { return; } let Some(mut f) = f else { return }; let mut b = vec![0; 1 << 17]; while let Ok(k) = f.read(&mut b) { if k == 0 || i.write_all(&b[..k]).is_err() { break; } n.fetch_add(k as u64, std::sync::atomic::Ordering::Relaxed); } };
+    pump_with(c, w.output, w.most, w.secs, pass, &|now, _| if all > 0 { (w.part)(sent.load(std::sync::atomic::Ordering::Relaxed), all) } else { (w.part)(now, 0) }, rx, feed.then_some(Box::new(give)))
+}
+fn pump(c: Command, output: Option<&Path>, most: u64, secs: u64, pass: bool, part: Part, rx: &Receiver<Ctl>) -> Result<(), End> { pump_with(c, output, most, secs, pass, part, rx, None) }
+type Give = Box<dyn FnOnce(std::process::ChildStdin) + Send>;
+#[allow(clippy::too_many_arguments)]
+fn pump_with(mut c: Command, output: Option<&Path>, most: u64, secs: u64, pass: bool, part: Part, rx: &Receiver<Ctl>, give: Option<Give>) -> Result<(), End> {
+    let fail = |e: String| End::Failed(e); crate::run::clean(&mut c); crate::run::detach(&mut c);
+    let mut p = c.stderr(Stdio::piped()).spawn().map_err(|e| fail(e.to_string()))?; drop(c);
+    if let (Some(i), Some(g)) = (p.stdin.take(), give) { std::thread::spawn(move || g(i)); }
     let tree = Tree::new(&p); let mut r = p.stderr.take().unwrap(); let (tx, err) = std::sync::mpsc::channel();
     std::thread::spawn(move || { let mut b = vec![]; let _ = std::io::Read::read_to_end(&mut std::io::Read::take(&mut r, 65536), &mut b); let _ = tx.send(String::from_utf8_lossy(&b).into_owned()); });
     let t0 = Instant::now();
     loop {
         match rx.recv_timeout(Duration::from_millis(40)) { Ok(Ctl::Stop) => { tree.kill(&mut p); return Err(End::Stopped); } Err(RecvTimeoutError::Disconnected) => std::thread::sleep(Duration::from_millis(40)), _ => {} }
-        if w.secs > 0 && t0.elapsed().as_secs() >= w.secs { tree.kill(&mut p); return Err(End::Timeout); }
-        if w.most > 0 && w.output.and_then(|p| std::fs::metadata(p).ok()).is_some_and(|m| m.len() > w.most) { tree.kill(&mut p); return Err(fail("Копія перед кроком завелика: понад 1 ГБ. Крок не запущено.".into())); }
+        if secs > 0 && t0.elapsed().as_secs() >= secs { tree.kill(&mut p); return Err(End::Timeout); }
+        let now = output.and_then(|p| std::fs::metadata(p).ok()).map_or(0, |m| m.len()); part(now, 0);
+        if most > 0 && now > most { tree.kill(&mut p); return Err(fail("Копія перед кроком завелика: понад 1 ГБ. Крок не запущено.".into())); }
         match p.try_wait() { Ok(None) => {} Ok(Some(s)) if s.success() => return Ok(()), Err(e) => return Err(fail(e.to_string())), Ok(Some(s)) => {
             let e = err.recv_timeout(Duration::from_secs(1)).unwrap_or_default(); let e = e.trim();
-            return Err(fail(if s.code() == Some(9) { "Файл дійшов не повністю.".into() } else if let Some(x) = crate::device::explain(e).filter(|_| s.code() == Some(255) || pipe) { x.into() } else if e.is_empty() { "Пристрій не зміг записати або прочитати файл.".into() } else { e.lines().take(4).collect::<Vec<_>>().join("\n") }));
+            return Err(fail(if s.code() == Some(9) { "Файл дійшов не повністю.".into() } else if let Some(x) = crate::device::explain(e).filter(|_| s.code() == Some(255) || pass) { x.into() } else if e.is_empty() { "Пристрій не зміг записати або прочитати файл.".into() } else { e.lines().take(4).collect::<Vec<_>>().join("\n") }));
         } }
     }
 }
@@ -157,7 +174,7 @@ pub(crate) fn save(d: &Device, paths: &[String], dir: &Path, pass: Option<&str>,
         else { let s = format!("for f in {}; do if [ -e \"$f\" ] || [ -L \"$f\" ]; then set -- \"$@\" \"./${{f#/}}\"; fi; done; [ $# -gt 0 ] || exit 0; cd / && exec tar -cf - \"$@\"", paths.iter().map(|p| place(d, p.trim())).collect::<Vec<_>>().join(" ")); let s = format!("sh -c {}", quote(&s)); if pass.is_some() { crate::device::lift(&s) } else { s } };
     // Домашня тека користувача: під sudo $HOME був би вже інший.
     let cmd = if pass.is_some() && !win && paths.iter().any(|p| p.trim().starts_with('~')) { return Err(fail("Для копії від адміністратора вкажіть повний шлях, без ~.".into())); } else { cmd };
-    let r = stream(Flow { d, cmd, first: pass.map(|p| format!("{p}\n").into_bytes()).unwrap_or_default(), input: None, output: Some(&f), most: 1 << 30, secs }, rx);
+    let r = stream(Flow { d, cmd, first: pass.map(|p| format!("{p}\n").into_bytes()).unwrap_or_default(), input: None, output: Some(&f), most: 1 << 30, secs, part: QUIET }, rx);
     if let Err(e) = r { let _ = std::fs::remove_dir_all(&k); return Err(match e { End::Failed(e) => fail(format!("Не вдалося зробити копію, крок не запущено. {e}")), e => e }); }
     let n = std::fs::metadata(&f).map_or(0, |m| m.len());
     crate::store::write(&k.join("device.json"), serde_json::json!({ "id": d.id, "name": d.name, "root": pass.is_some(), "paths": paths }).to_string().as_bytes()).map_err(fail)?;
@@ -170,14 +187,13 @@ pub(crate) fn bring(k: &Path, pass: &str, rx: &Receiver<Ctl>) -> Result<(), End>
     let win = d.sh() == "powershell"; let root = v["root"].as_bool().unwrap_or(false) && !win; let f = k.join(if win { "device.zip" } else { "device.tar" }); let n = std::fs::metadata(&f).map_or(0, |m| m.len()); if n == 0 { return Ok(()); }
     let cmd = if win { plain(&format!("{}{ZIP}$t=[IO.Path]::GetTempFileName();try{{$o=[IO.File]::Create($t);[Console]::OpenStandardInput().CopyTo($o);$o.Close();if((New-Object IO.FileInfo $t).Length -ne {n}){{exit 9}};$z=[IO.Compression.ZipFile]::OpenRead($t);foreach($e in $z.Entries){{[void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($e.FullName));$i=$e.Open();$w=New-Object IO.FileStream $e.FullName,'Create';$i.CopyTo($w);$w.Close();$i.Close()}};$z.Dispose()}}finally{{Remove-Item -Force $t -ErrorAction SilentlyContinue}}", WIN.replace("@P", "'~'"))) }
         else { let s = "sh -c 'cd / && exec tar -xpf -'"; if root { crate::device::lift(s) } else { s.into() } };
-    let i = std::fs::File::open(&f).map_err(|e| fail(e.to_string()))?;
-    stream(Flow { d: &d, cmd, first: if root { format!("{pass}\n").into_bytes() } else { vec![] }, input: Some(i), output: None, most: 0, secs: 600 }, rx)
+    stream(Flow { d: &d, cmd, first: if root { format!("{pass}\n").into_bytes() } else { vec![] }, input: Some(&f), output: None, most: 0, secs: 600, part: QUIET }, rx)
 }
 pub(crate) fn push(d: &Device, from: &Path, to: &str, secs: u64, rx: &Receiver<Ctl>, on: &dyn Fn(Ev)) -> Result<(), End> {
-    let f = std::fs::File::open(from).map_err(|e| End::Failed(format!("Не вдалося відкрити {}: {e}", from.display())))?; let m = f.metadata().map_err(|e| End::Failed(e.to_string()))?;
+    let m = std::fs::File::open(from).map_err(|e| End::Failed(format!("Не вдалося відкрити {}: {e}", from.display())))?.metadata().map_err(|e| End::Failed(e.to_string()))?;
     if !m.is_file() { return Err(End::Failed(format!("{} не файл. Теку спершу запакуйте в архів.", from.display()))); }
     let n = from.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(); let to = if !to.trim().is_empty() { to.trim() } else if d.via == "adb" { "/sdcard/Download/" } else { "~" };
-    stream(Flow { d, cmd: push_cmd(d, to, &n, m.len()), first: vec![], input: Some(f), output: None, most: 0, secs }, rx)?;
+    stream(Flow { d, cmd: push_cmd(d, to, &n, m.len()), first: vec![], input: Some(from), output: None, most: 0, secs, part: &|a, b| on(Ev::Part(a, b)) }, rx)?;
     on(Ev::Out(tf("[надіслано {}, {}]\n", &[&n, &size(m.len())]).into_bytes())); Ok(())
 }
 /// Файл поза текою завдання не перезаписуємо: повернути його було б нічим.
@@ -186,7 +202,7 @@ pub(crate) fn pull(d: &Device, from: &str, to: &Path, ours: bool, secs: u64, rx:
     if !ours && to.exists() { return Err(End::Failed(format!("Файл {} уже є. Виберіть іншу назву.", to.display()))); }
     if let Some(p) = to.parent() { std::fs::create_dir_all(p).map_err(fail)?; }
     let mut t = to.as_os_str().to_owned(); t.push(".klats-part"); let t = PathBuf::from(t);
-    let r = stream(Flow { d, cmd: pull_cmd(d, from), first: vec![], input: None, output: Some(&t), most: 0, secs }, rx).and_then(|_| std::fs::rename(&t, to).map_err(fail));
+    let r = stream(Flow { d, cmd: pull_cmd(d, from), first: vec![], input: None, output: Some(&t), most: 0, secs, part: &|a, b| on(Ev::Part(a, b)) }, rx).and_then(|_| std::fs::rename(&t, to).map_err(fail));
     if r.is_err() { let _ = std::fs::remove_file(&t); return r; }
     on(Ev::Out(tf("[отримано {}, {}]\n", &[&name_of(from), &size(std::fs::metadata(to).map_or(0, |m| m.len()))]).into_bytes())); Ok(())
 }

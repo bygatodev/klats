@@ -23,11 +23,13 @@ pub struct Settings { pub root: PathBuf, pub on_top: bool, pub zoom: f32, pub li
     pub lang: String, /// Раз на добу питати GitHub про нову версію.
     pub updates: bool, /// Версія, що запускалася востаннє.
     pub ver: String, /// Ширина списку, висота полів коду й виводу.
-    pub side: f32, pub code_h: f32, pub out_h: f32 }
+    pub side: f32, pub code_h: f32, pub out_h: f32, /// Підтвердження з телефона.
+    pub phone: bool, /// Код кроків, у яких немає попереджень, згорнуто до назви й опису.
+    pub fold: bool }
 pub const SIDE: f32 = 206.0;
 pub const CODE_H: f32 = 220.0;
 pub const OUT_H: f32 = 280.0;
-impl Default for Settings { fn default() -> Self { Self { root: dirs::document_dir().or_else(dirs::home_dir).unwrap_or_else(std::env::temp_dir).join("Klats"), on_top: false, zoom: 1.0, list: true, size: [840.0, 600.0], tray: true, notify: true, keep: 0, told: false, claude: false, tidy: true, lang: String::new(), updates: true, ver: String::new(), side: SIDE, code_h: CODE_H, out_h: OUT_H } } }
+impl Default for Settings { fn default() -> Self { Self { root: dirs::document_dir().or_else(dirs::home_dir).unwrap_or_else(std::env::temp_dir).join("Klats"), on_top: false, zoom: 1.0, list: true, size: [840.0, 600.0], tray: true, notify: true, keep: 0, told: false, claude: false, tidy: true, lang: String::new(), updates: true, ver: String::new(), side: SIDE, code_h: CODE_H, out_h: OUT_H, phone: false, fold: true } } }
 pub fn config_dir() -> PathBuf { std::env::var_os("KLATS_CONFIG").map(PathBuf::from).unwrap_or_else(|| dirs::config_dir().unwrap_or_else(std::env::temp_dir).join(if cfg!(windows) { "Klats" } else { "klats" })) }
 impl Settings {
     pub fn load() -> Self { let mut s: Self = std::fs::read(config_dir().join("settings.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default(); if let Some(r) = std::env::var_os("KLATS_ROOT") { s.root = r.into(); } s.zoom = s.zoom.clamp(0.7, 2.0); s.size = [s.size[0].clamp(420.0, 4000.0), s.size[1].clamp(320.0, 3000.0)]; s.side = s.side.clamp(52.0, 900.0); s.code_h = s.code_h.clamp(60.0, 2000.0); s.out_h = s.out_h.clamp(60.0, 2000.0); s }
