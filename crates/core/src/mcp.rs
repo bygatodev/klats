@@ -17,11 +17,13 @@ fn tools() -> Value {
     let wait = json!({ "type": "integer", "minimum": 0, "maximum": MAX, "description": "Seconds to wait for the user to run it, default 40" });
     let s = |d: &str| json!({ "type": "string", "description": d });
     let b = |d: &str| json!({ "type": "boolean", "description": d });
+    let copies = |d: &str| json!({ "type": "array", "description": d, "items": { "type": "object", "additionalProperties": false, "required": ["from"], "properties": { "from": s("Path"), "to": s("Path") } } });
     let step = json!({ "type": "object", "additionalProperties": false, "properties": {
         "title": s("Short name in the user's language"), "about": s("What it does and why. For manual steps: what to do by hand"),
         "shell": { "type": "string", "enum": ["powershell", "pwsh", "cmd", "bash", "sh", "python", "wsl", "ssh", "manual"] },
         "code": s("The script. Not needed for manual steps"), "admin": b("Needs administrator rights"), "terminal": b("Open a separate console window"),
-        "cwd": s("Working folder"), "device": s("Name of another device from the devices list in klats_info. The code runs there in its shell (bash or sh). Do not combine with host, key, port"), "host": s("ssh: user@host; wsl: distribution"), "key": s("ssh: path to the key"), "port": { "type": "integer", "minimum": 0, "maximum": 65535, "description": "ssh: port if not 22 (Termux on Android: 8022)" }, "timeout": { "type": "integer", "minimum": 0, "description": "Seconds, 0 for none" },
+        "cwd": s("Working folder"), "device": s("Name of another device from the devices list in klats_info. The code runs there in its shell: bash, sh or, on Windows, powershell. Leave shell out. Do not combine with host, key, port"), "host": s("ssh: user@host; wsl: distribution"), "key": s("ssh: path to the key"), "port": { "type": "integer", "minimum": 0, "maximum": 65535, "description": "ssh: port if not 22 (Termux on Android: 8022)" }, "timeout": { "type": "integer", "minimum": 0, "description": "Seconds, 0 for none" },
+        "upload": copies("Files to put on the device before the code runs. from: a path on this computer, relative to KLATS_FILES; to: a file or a folder ending with / on the device, default its home folder"), "download": copies("Files to take from the device after the code ends with 0. from: a path on the device; to: default KLATS_FILES, where klats_read can read them"),
         "may_fail": b("Failure does not stop the task"), "ok_codes": { "type": "array", "items": { "type": "integer" }, "description": "Extra exit codes that mean success" },
         "danger": s("What can be lost. Fill it honestly when something is deleted, overwritten or switched off"),
         "backup": { "type": "array", "items": { "type": "string" }, "description": "Files or folders to copy before the step so the user can restore them (up to 1 GB)" } } });
@@ -56,7 +58,7 @@ fn info() -> Res<String> {
     let s = store()?;
     let m = std::fs::read_to_string(s.root.join("machine.json")).unwrap_or_else(|_| "{}".into());
     let list = |p| { let v = s.scan(p); if v.is_empty() { "(empty)".into() } else { v.iter().take(40).map(title).collect::<Vec<_>>().join("\n") } };
-    let usb = crate::cable::report(); let usb = if usb.is_empty() { String::new() } else { format!("\n\n# Connected by cable now\nBoards, programmers, phones and serial ports. They have no SSH: work with them from this computer, for example esptool, STM32CubeProgrammer or adb.\n{usb}") };
+    let usb = crate::cable::report(); let usb = if usb.is_empty() { String::new() } else { format!("\n\n# Connected by cable now\nBoards, programmers, phones and serial ports. Work with them from this computer, for example esptool or STM32CubeProgrammer. An Android phone can also be added by the user as a device (Settings, Devices, Find devices), then steps run on it over the cable.\n{usb}") };
     Ok(format!("# Computer\n{m}{usb}\n\n# Queue\n{}\n\n# Library (saved tasks)\n{}\n\n# Rules\nThe file format below maps one to one to klats_send: [[step]] is steps, [[ask]] is asks. Skip the folder steps, the tools do them.\n\n{}", list(Place::Inbox), list(Place::Library), crate::store::PROTOCOL))
 }
 fn files(s: &Store, id: &str) -> Vec<String> {

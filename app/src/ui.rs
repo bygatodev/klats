@@ -1,6 +1,6 @@
 //! Вікно: зліва черга, справа завдання з кодом, кнопками й живим виводом.
 use egui::*;
-use klats_core::{compose, cable::{self, Gadget}, seek::{self, Hit}, device::{self, Device, Found}, lang::{self, msg, tf, tr}, live::{Live, St, Wake}, run::Via, store::{config_dir, now, Cache, CODE_H, OUT_H, SIDE, Entry, Place, Settings, Store}, task::{Ask, Kind, Shell, Step, Task}, want::Want};
+use klats_core::{compose, cable::{self, Gadget}, seek::{self, Hit}, device::{self, Device, Found}, far::{self, Phone}, lang::{self, msg, tf, tr}, live::{Live, St, Wake}, run::Via, store::{config_dir, now, Cache, CODE_H, OUT_H, SIDE, Entry, Place, Settings, Store}, task::{Ask, Kind, Shell, Step, Task}, want::Want};
 use klats_ui::*;
 use crate::update;
 use std::collections::{HashMap, HashSet};
@@ -81,7 +81,7 @@ enum View { Task, Compose, Settings, Devices }
 /// Пристрій, який додають або змінюють.
 struct Form { d: Device, port: String, busy: bool, bad: Option<String>, /// Пристрій озвався й показав ключ: людина бачить відбиток.
     seen: bool, locked: bool, ready: bool, back: bool }
-enum Heard { Cable(Vec<Gadget>), Hit(Hit), Sought(f32), Probe(String, Result<Found, String>), Closed(String, Result<(), String>) }
+enum Heard { Cable(Vec<Gadget>), Phones(Option<Vec<Phone>>), Hit(Hit), Sought(f32), Probe(String, Result<Found, String>), Closed(String, Result<(), String>) }
 #[derive(Default)]
 struct Draft { title: String, text: String, shell: Option<Shell>, admin: bool, terminal: bool }
 struct Open { live: Shared, past: HashMap<usize, bool>, back: Option<usize>, input: String, edit: Option<usize>, ask: Option<Option<usize>>, changed: Option<Instant>, at: Option<usize>, fold: HashMap<usize, bool>, was: bool, turn: Option<Instant>, typed: Option<Instant>, asks: bool, news: Vec<bool>, got: (Option<Instant>, bool) }
@@ -93,7 +93,7 @@ pub struct App {
     set: Settings, store: Result<Store, String>, lists: Arc<Mutex<Lists>>, kick: Sender<()>, seen: u64, view: View, tab: usize, sel: Option<Spot>,
     open: HashMap<Spot, Open>, draft: Draft, msg: Option<(bool, String, Instant)>, picked: (Sender<Pick>, Receiver<Pick>), known: Option<Vec<String>>, closing: bool, erase: Option<Spot>, wake: Wake, peek: bool, all: Arc<Mutex<Vec<Weak<Mutex<Live>>>>>, ends: u64, quit: bool, find: String, aim: bool, guide: bool, prefill: HashMap<String, Vec<String>>, auto: bool, unseen: Vec<String>, came: HashMap<String, Instant>, marks: HashSet<String>, wipe: bool, asked: Option<SystemTime>,
     news: Arc<Mutex<update::State>>, asked_news: Option<Instant>, born: Instant,
-    wired: Vec<Gadget>, hits: Vec<Hit>, sought: Option<f32>, devices: Vec<Device>, form: Option<Form>, told: HashMap<String, (bool, String)>, drop: Option<String>, heard: (Sender<Heard>, Receiver<Heard>),
+    wired: Vec<Gadget>, hits: Vec<Hit>, sought: Option<f32>, phones: Option<Vec<Phone>>, devices: Vec<Device>, form: Option<Form>, told: HashMap<String, (bool, String)>, drop: Option<String>, heard: (Sender<Heard>, Receiver<Heard>),
 }
 fn watch(root: PathBuf, lists: Arc<Mutex<Lists>>, ctx: Context) -> Sender<()> {
     let (tx, rx) = channel();
@@ -201,7 +201,7 @@ impl App {
         let all: Arc<Mutex<Vec<Weak<Mutex<Live>>>>> = Default::default(); drive(all.clone(), ctx.clone());
         #[cfg(windows)] let auto = crate::win::autostart();
         #[cfg(not(windows))] let auto = crate::lin::autostart();
-        let mut a = App { news: Arc::new(Mutex::new(update::State::Idle)), asked_news: None, born: Instant::now(), all, ends: 0, quit: false, find: String::new(), aim: false, guide: false, prefill: HashMap::new(), auto, unseen: vec![], came: HashMap::new(), marks: HashSet::new(), wipe: false, asked: None, wired: vec![], hits: vec![], sought: None, devices: vec![], form: None, told: HashMap::new(), drop: None, heard: channel(), kick: watch(set.root.clone(), lists.clone(), cc.egui_ctx.clone()), store, set, lists, seen: 0, view: View::Task, tab: 0, sel: None, open: HashMap::new(), draft: Draft::default(), msg: None, picked: channel(), known: None, closing: false, erase: None, peek: false, wake: Arc::new(move || ctx.request_repaint()) };
+        let mut a = App { news: Arc::new(Mutex::new(update::State::Idle)), asked_news: None, born: Instant::now(), all, ends: 0, quit: false, find: String::new(), aim: false, guide: false, prefill: HashMap::new(), auto, unseen: vec![], came: HashMap::new(), marks: HashSet::new(), wipe: false, asked: None, wired: vec![], hits: vec![], sought: None, phones: None, devices: vec![], form: None, told: HashMap::new(), drop: None, heard: channel(), kick: watch(set.root.clone(), lists.clone(), cc.egui_ctx.clone()), store, set, lists, seen: 0, view: View::Task, tab: 0, sel: None, open: HashMap::new(), draft: Draft::default(), msg: None, picked: channel(), known: None, closing: false, erase: None, peek: false, wake: Arc::new(move || ctx.request_repaint()) };
         a.reload();
         let v = env!("CARGO_PKG_VERSION"); if a.set.ver != v { if !a.set.ver.is_empty() { a.say(false, tf("Клац оновлено до версії {}.", &[&v])); } a.set.ver = v.into(); let r = a.set.save(); a.check(r); }
         a
@@ -535,6 +535,7 @@ impl App {
     fn hear(&mut self) {
         while let Ok(h) = self.heard.1.try_recv() { match h {
             Heard::Cable(v) => self.wired = v,
+            Heard::Phones(v) => self.phones = v,
             Heard::Sought(p) => self.sought = Some(p),
             Heard::Hit(h) => { self.hits.push(h); let ip = |h: &Hit| (h.host.parse::<std::net::Ipv4Addr>().ok(), h.port); self.hits.sort_by_key(ip); }
             Heard::Closed(id, r) => if let Some(f) = self.form.as_mut().filter(|f| f.d.id == id) { if let Err(e) = r { f.busy = false; f.bad = Some(e); } else { let d = f.d.clone(); self.probe(d); } },
@@ -554,7 +555,7 @@ impl App {
         self.hits.clear(); self.sought = Some(0.0); let (tx, wake) = (self.heard.0.clone(), self.wake.clone());
         std::thread::spawn(move || {
             let (tx, last) = (Mutex::new(tx), AtomicU64::new(0)); let say = |h| { let _ = tx.lock().unwrap().send(h); wake(); };
-            say(Heard::Cable(cable::list()));
+            let v = cable::list(); let phone = v.iter().any(|g| g.what.contains("Android")); say(Heard::Cable(v)); if phone || far::adb().is_some() { say(Heard::Phones(far::phones())); }
             // Поступ показуємо кроками по 2%, щоб не перемальовувати вікно сотні разів.
             seek::search(|h| say(Heard::Hit(h)), |p| { let k = (p * 50.0) as u64; if last.fetch_max(k, SeqCst) < k && p < 1.0 { say(Heard::Sought(p)); } });
             say(Heard::Sought(1.0));
@@ -563,14 +564,23 @@ impl App {
     /// Знайдене в мережі: додає лише людина, далі йде звичайна перевірка відбитка й пароля.
     fn found(&mut self, ui: &mut Ui) {
         let Some(p) = self.sought else { return }; ui.add_space(6.0); let w = ui.available_width();
-        if !self.wired.is_empty() {
+        if !self.wired.is_empty() || self.phones.as_ref().is_some_and(|v| !v.is_empty()) {
             text(ui, tr("Під'єднано кабелем"), font(13.0), DIM);
             for (i, g) in self.wired.iter().enumerate() { ui.push_id(("wire", i), |ui| Frame::NONE.fill(PANEL).corner_radius(8.0).inner_margin(Margin::symmetric(10, 6)).show(ui, |ui| {
                 ui.set_width(w - 20.0); let (r, _) = ui.allocate_exact_size(vec2(w - 20.0, 34.0), Sense::hover());
                 line(ui, Rect::from_min_size(r.min, vec2(r.width(), 17.0)), &if g.port.is_empty() { tr(g.what).to_string() } else { format!("{}: {}", g.port, tr(g.what)) }, bold(13.0), TEXT, Align::Min);
                 line(ui, Rect::from_min_size(r.min + vec2(0.0, 17.0), vec2(r.width(), 17.0)), &format!("{}  {}", g.name, g.id), font(12.0), DIM, Align::Min);
             })); }
-            text(ui, tr("Додавати їх не треба: Claude бачить цей список і може пропонувати команди, наприклад прошити плату."), font(12.5), DIM); ui.add_space(6.0);
+            let mut pick = None;
+            if let Some(v) = &self.phones { for p in v { ui.push_id(("phone", &p.serial), |ui| Frame::NONE.fill(PANEL).corner_radius(8.0).inner_margin(Margin::symmetric(10, 6)).show(ui, |ui| { ui.set_width(w - 20.0); ui.horizontal(|ui| {
+                let known = self.devices.iter().find(|d| d.via == "adb" && d.host == p.serial);
+                let (r, _) = ui.allocate_exact_size(vec2((ui.available_width() - 96.0).max(80.0), 34.0), Sense::hover());
+                line(ui, Rect::from_min_size(r.min, vec2(r.width(), 17.0)), &p.model, bold(13.0), TEXT, Align::Min);
+                line(ui, Rect::from_min_size(r.min + vec2(0.0, 17.0), vec2(r.width(), 17.0)), &known.map_or_else(|| if p.ready { tr("Телефон готовий, Termux не потрібен").to_string() } else { tr("Дозвольте налагодження USB на екрані телефона й пошукайте ще раз").into() }, |d| tf("Уже у списку: {}", &[&d.name])), font(12.0), if p.ready { DIM } else { GOLD }, Align::Min);
+                if p.ready && known.is_none() && btn(ui, tr("Додати"), Look::Plain, true) { pick = Some(p.clone()); }
+            }); })); } } else if self.wired.iter().any(|g| g.what.contains("Android")) { text(ui, tr("Щоб виконувати команди на телефоні по кабелю, поставте adb. Windows: winget install Google.PlatformTools. Linux: sudo apt install adb. На телефоні ввімкніть налагодження USB."), font(12.5), DIM); }
+            if let Some(p) = pick { let r = Device::new(); if let Some(d) = self.check(r) { let mut name: String = p.model.chars().take(20).collect(); if self.devices.iter().any(|x| x.name.to_lowercase() == name.to_lowercase()) { name += &format!(" {}", self.devices.len() + 1); } self.say(false, tr("Перевіряю…")); self.probe(Device { name, host: p.serial, user: "shell".into(), via: "adb".into(), ..d }); } }
+            if self.wired.iter().any(|g| !g.port.is_empty() || !g.what.contains("Android")) { text(ui, tr("Плати додавати не треба: Claude бачить цей список і може пропонувати команди, наприклад прошити плату."), font(12.5), DIM); } ui.add_space(6.0);
         }
         text(ui, &if p < 1.0 { tf("Шукаю в мережі: {}%", &[&((p * 100.0) as u32)]) } else if self.hits.is_empty() { tr("У мережі нікого не знайдено. На пристрої має бути ввімкнено SSH, і він має бути в тій самій мережі.").into() } else { tf("Знайдено в мережі: {}", &[&self.hits.len()]) }, font(13.0), if p < 1.0 { BLUE } else { DIM });
         let mut pick = None;
@@ -579,14 +589,14 @@ impl App {
             let (r, _) = ui.allocate_exact_size(vec2((ui.available_width() - 96.0).max(80.0), 34.0), Sense::hover());
             line(ui, Rect::from_min_size(r.min, vec2(r.width(), 17.0)), &if h.port == 22 { h.host.clone() } else { tf("{}, порт {}", &[&h.host, &h.port]) }, bold(13.0), TEXT, Align::Min);
             line(ui, Rect::from_min_size(r.min + vec2(0.0, 17.0), vec2(r.width(), 17.0)), &known.map_or_else(|| tr(h.what).to_string(), |d| tf("Уже у списку: {}", &[&d.name])), font(12.0), DIM, Align::Min);
-            if h.fits && known.is_none() && btn(ui, tr("Додати"), Look::Plain, true) { pick = Some(h.clone()); }
+            if known.is_none() && btn(ui, tr("Додати"), Look::Plain, true) { pick = Some(h.clone()); }
         }); })); }
         if let Some(h) = pick { self.add_device("", false); if let Some(f) = &mut self.form { f.d.host = h.host; f.d.user = h.user.into(); if h.port != 22 { f.port = h.port.to_string(); } } }
     }
     fn devices(&mut self, ui: &mut Ui) {
         if self.form.is_some() { self.form(ui); return; }
         text(ui, tr("Інші пристрої"), bold(16.0), TEXT);
-        text(ui, tr("Комп'ютери, NAS і телефони, на яких Claude може пропонувати команди. Запускаєте їх тут, як завжди, лише ви. Claude бачить назву й систему пристрою, а адреси й ключа не бачить."), font(12.5), DIM);
+        text(ui, tr("Комп'ютери, NAS, роутери й телефони, на яких Claude може пропонувати команди. Запускаєте їх тут, як завжди, лише ви. Claude бачить назву й систему пристрою, а адреси й ключа не бачить."), font(12.5), DIM);
         ui.add_space(6.0); let w = ui.available_width();
         for d in self.devices.clone() { ui.push_id(&d.id, |ui| Frame::NONE.fill(PANEL).corner_radius(8.0).inner_margin(Margin::symmetric(10, 8)).show(ui, |ui| {
             ui.set_width(w - 20.0); text(ui, &d.name, bold(14.0), TEXT);
@@ -610,7 +620,7 @@ impl App {
         let Some(mut f) = self.form.take() else { return }; let known = self.devices.iter().any(|d| d.id == f.d.id);
         text(ui, if known { tr("Змінити пристрій") } else { tr("Новий пристрій") }, bold(16.0), TEXT); ui.add_space(4.0);
         let w = ui.available_width().min(520.0); let (mut close, mut go, mut save, mut touched) = (false, false, false, false);
-        ui.add_enabled_ui(!f.busy, |ui| for (i, (l, h)) in [(tr("Назва"), tr("Наприклад, NAS")), (tr("Адреса"), tr("Наприклад, 192.168.1.20")), (tr("Користувач"), tr("Ім'я для входу на пристрій")), (tr("Порт"), "22")].into_iter().enumerate() { ui.horizontal(|ui| {
+        ui.add_enabled_ui(!f.busy, |ui| for (i, (l, h)) in [(tr("Назва"), tr("Наприклад, NAS")), (tr("Адреса"), tr("Наприклад, 192.168.1.20")), (tr("Користувач"), tr("Ім'я для входу на пристрій")), (tr("Порт"), "22")].into_iter().enumerate().take(if f.d.via == "adb" { 1 } else { 4 }) { ui.horizontal(|ui| {
             let (r, _) = ui.allocate_exact_size(vec2(110.0, 28.0), Sense::hover()); line(ui, r, l, font(13.0), DIM, Align::Min);
             let v = match i { 0 => &mut f.d.name, 1 => &mut f.d.host, 2 => &mut f.d.user, _ => &mut f.port };
             let q = input_as(ui, v, ["dname", "dhost", "duser", "dport"][i], h, w - 116.0, false);
@@ -621,7 +631,7 @@ impl App {
         }); });
         // Інша адреса: попередня відповідь уже не про неї. Ключ знайомого пристрою лишається, щоб помітити підміну.
         if touched { f.locked = false; f.ready = false; f.bad = None; if !known { f.d.key.clear(); f.seen = false; } }
-        if !f.seen { text(ui, tr("На пристрої має працювати SSH. Linux: sudo apt install openssh-server. NAS: увімкніть SSH у налаштуваннях. Android: у Termux виконайте pkg install openssh, потім sshd; порт 8022, ім'я покаже whoami."), font(12.5), DIM); }
+        if !f.seen { text(ui, tr("На пристрої має працювати SSH. Linux: sudo apt install openssh-server. NAS: увімкніть SSH у налаштуваннях. Android: під'єднайте кабелем і натисніть «Знайти пристрої», або в Termux виконайте pkg install openssh, потім sshd; порт 8022. Windows: виконайте на ньому в PowerShell від імені адміністратора команду з кнопки нижче. Ім'я користувача всюди покаже whoami, у Windows це частина після скісної риски."), font(12.5), DIM); }
         if let Some(b) = &f.bad { text(ui, &msg(b), font(12.5), RED); }
         if f.busy { text(ui, if f.locked { tr("Введіть пароль пристрою в окремому вікні. Клац його не бачить.") } else { tr("З'єднуюся…") }, font(12.5), BLUE); }
         if (f.locked || f.ready) && !f.busy {
@@ -634,10 +644,11 @@ impl App {
             if f.busy { } else if f.ready { if btn(ui, tr("Це мій пристрій, додати"), Look::Main, true) { save = true; } }
             else if f.locked {
                 if btn(ui, tr("Ввести пароль"), Look::Main, true) { f.busy = true; f.bad = None; let (d, tx, wake) = (f.d.clone(), self.heard.0.clone(), self.wake.clone()); std::thread::spawn(move || { let r = device::unlock(&d); let _ = tx.send(Heard::Closed(d.id, r)); wake(); }); }
-                if btn(ui, tr("Команда для пристрою"), Look::Plain, true) { let r = device::invite(); if let Some(t) = self.check(r) { ui.ctx().copy_text(t); self.say(false, tr("Команду скопійовано. Виконайте її на пристрої, потім натисніть «Перевірити ще раз».")); } }
+                if btn(ui, tr("Команда для пристрою"), Look::Plain, true) { let r = device::invite(&f.d); if let Some(t) = self.check(r) { ui.ctx().copy_text(t); self.say(false, tr("Команду скопійовано. Виконайте її на пристрої, потім натисніть «Перевірити ще раз».")); } }
                 if btn(ui, tr("Перевірити ще раз"), Look::Ghost, true) { go = true; }
             } else {
                 if btn(ui, tr("Перевірити"), Look::Main, true) { go = true; }
+                if !f.seen && btn(ui, tr("Увімкнути SSH у Windows"), Look::Ghost, true) { ui.ctx().copy_text(far::ENABLE.into()); self.say(false, tr("Команду скопійовано. Виконайте її на тому комп'ютері в PowerShell від імені адміністратора.")); }
                 if known && f.bad.as_ref().is_some_and(|b| b == device::CHANGED) && btn(ui, tr("Я перевстановив цей пристрій"), Look::Plain, true) { f.d.key.clear(); f.seen = false; go = true; }
             }
             if btn(ui, tr("Скасувати"), Look::Ghost, true) { close = true; if f.back { self.view = View::Task; } }
@@ -850,9 +861,14 @@ impl App {
                         if btn(ui, tr("Додати пристрій"), Look::Plain, idle) { self.add_device(&s.device, true); }
                     }
                     if !s.backup.is_empty() && !done { text(ui, &tf("Перед кроком буде зроблено копію: {}", &[&s.backup.join(", ")]), font(12.5), DIM); }
+                    if !done {
+                        let show = |v: &[klats_core::task::Copy], home: &str| v.iter().map(|c| format!("{} → {}", c.from, if c.to.is_empty() { home } else { &c.to })).collect::<Vec<_>>().join("\n");
+                        if !s.upload.is_empty() { text(ui, tr("Надішле на пристрій. Файл із такою назвою там буде замінено:"), font(12.5), DIM); text(ui, &show(&s.upload, tr("домашня тека")), mono(11.5), LIGHT); }
+                        if !s.download.is_empty() { text(ui, tr("Забере з пристрою на цей комп'ютер:"), font(12.5), DIM); text(ui, &show(&s.download, tr("тека завдання")), mono(11.5), LIGHT); }
+                    }
                     let v = l.risks(i); if !v.is_empty() && !done { text(ui, &tf("Увага: {}", &[&v.iter().map(|x| msg(x)).collect::<Vec<_>>().join("; ")]), font(12.5), GOLD); }
                     if hand && idle && !done { ui.horizontal(|ui| { if btn(ui, tr("Зроблено"), Look::Main, true) { l.mark(i, St::Ok); } if btn(ui, tr("Пропустити"), Look::Ghost, true) { l.mark(i, St::Skipped); } }); }
-                    if !hand && open {
+                    if !hand && open && !(l.runs[i].code.trim().is_empty() && o.edit != Some(i)) {
                         let run = &mut l.runs[i];
                         let z = if o.edit == Some(i) && idle { code_box(ui, "code", &mut run.code, 12.0, self.set.code_h.max(360.0), BLUE, s.shell) } else { let shown = klats_core::risk::reveal(&run.code); let mut t: &str = &shown; code_box(ui, "code", &mut t, 12.0, self.set.code_h, SOFT, s.shell) };
                         if o.edit != Some(i) || !idle { keep |= stretch(ui, "code", z, &mut self.set.code_h, CODE_H); }

@@ -30,7 +30,8 @@ Claude often asks you to paste commands into a terminal and copy the output back
 - Lets you ask Claude about a task before running it, the answer comes to the chat
 - Tells you whether Claude has received the result
 - Runs PowerShell, CMD, Bash, Python, WSL and SSH, one step at a time or all in a row
-- Runs commands on your other devices: Linux computers, a NAS, a Mac, an Android phone with Termux. Nothing is installed there, SSH is enough
+- Runs commands on your other devices: Windows and Linux computers, a NAS, a router, a Mac over SSH, an Android phone over the cable. Nothing is installed there
+- Copies files between this computer and your devices
 - Asks for administrator rights only for the steps that need them
 - Notices when a program waits for an answer, offers Yes and No, hides passwords
 - Copies files before a step, so you can restore them with one button
@@ -67,11 +68,13 @@ Then just ask, for example: "Show free disk space through Klats".
 
 ## Other devices
 
-1. Turn SSH on the device on. Linux: `sudo apt install openssh-server`. NAS: a switch in its settings. Android: `pkg install openssh`, then `passwd` and `sshd` in Termux, port 8022. The **Find devices** button lists devices that already have SSH on, and boards, programmers and phones connected by cable: Claude sees their ports and can suggest how to flash them.
+1. Turn SSH on the device on. Linux: `sudo apt install openssh-server`. NAS: a switch in its settings. Windows: the **Switch SSH on in Windows** button in the form of a new device copies the command for it. The **Find devices** button lists devices that already have SSH on, and boards, programmers and phones connected by cable: Claude sees their ports and can suggest how to flash them.
 2. In Klats open **Settings → Devices → Add a device**, enter a name and the address, press **Check**.
 3. Type the device password once in the window that opens, or run the copied command on the device. After that Klats logs in with its own key.
 
-Then ask: "Through Klats check the disks on the NAS". The task waits in Klats as usual, and the button says **Run on “NAS”**. If you press **Stop** or the connection is lost, the step stops on the device too. Windows computers are not supported as other devices yet.
+An Android phone is easier: switch USB debugging on, connect the cable, press **Find devices** and **Add**. Klats needs `adb` for this: `winget install Google.PlatformTools` or `sudo apt install adb`. Without a cable there is Termux: `pkg install openssh`, then `passwd` and `sshd`, port 8022.
+
+Then ask: "Through Klats check the disks on the NAS". The task waits in Klats as usual, and the button says **Run on “NAS”**. If you press **Stop** or the connection is lost, the step stops on the device too. On a Windows computer the steps run in PowerShell.
 
 ## Security
 

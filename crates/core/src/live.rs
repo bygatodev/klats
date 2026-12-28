@@ -111,6 +111,9 @@ impl Live {
         (r.quiet, r.said, r.told) = ((0, Instant::now()), u64::MAX, u64::MAX);
         let wake = self.wake.clone();
         let mut job = Job::new(s, &r.code, env); job.device = device;
+        let own = |p: &str| { let p = std::path::PathBuf::from(run::expand(p)); if p.is_absolute() { p } else { files.join(p) } };
+        job.up = s.upload.iter().map(|c| (own(&c.from), c.to.clone())).collect();
+        job.down = s.download.iter().map(|c| { let n = crate::far::name_of(&c.from); let p = if c.to.trim().is_empty() { files.join(&n) } else { let p = own(&c.to); if p.is_dir() || c.to.ends_with(['/', '\\']) { p.join(&n) } else { p } }; let ours = p.starts_with(&files) && !p.components().any(|x| x == std::path::Component::ParentDir); (c.from.trim().into(), p, ours) }).collect();
         r.ctl = Some(run::start(job, s.admin, self.via, before, session, move |e| {
             { let mut g = sh.lock().unwrap(); match e { Ev::Out(b) => g.screen.feed(&b), Ev::End(e) => { g.screen.flush(); g.end = Some(e); } } }
             wake();

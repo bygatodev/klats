@@ -75,9 +75,9 @@ Z
 }
 # Адреси вигадані, з'єднання немає: знімок лише показує вікно.
 device() {
-  if [ "$1" = uk ]; then A="Перевірити диски"; B="Лише читає стан, нічого не змінює."; C="Вільне місце"; D="Стан масиву"; P="Телефон"; else A="Check the disks"; B="Only reads the state, changes nothing."; C="Free space"; D="State of the array"; P="Phone"; fi
+  if [ "$1" = uk ]; then A="Перевірити диски"; B="Лише читає стан, нічого не змінює."; C="Вільне місце"; D="Стан масиву"; P="Телефон"; W="Ноутбук"; else A="Check the disks"; B="Only reads the state, changes nothing."; C="Free space"; D="State of the array"; P="Phone"; W="Laptop"; fi
   K="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
-  printf '[{"id":"klats-1","name":"NAS","user":"admin","host":"192.168.1.20","system":"Debian GNU/Linux 12","shell":"bash","key":"%s"},{"id":"klats-2","name":"%s","user":"u0_a231","host":"192.168.1.34","port":8022,"system":"Android, Pixel 4","shell":"bash","key":"%s"}]' "$K" "$P" "$K" > "$KLATS_CONFIG/devices.json"
+  printf '[{"id":"klats-1","name":"NAS","user":"admin","host":"192.168.1.20","system":"Debian GNU/Linux 12","shell":"bash","key":"%s"},{"id":"klats-2","name":"%s","user":"alex","host":"192.168.1.31","system":"Windows 11 Pro 25H2","shell":"powershell","key":"%s"},{"id":"klats-3","name":"%s","user":"shell","host":"X1","via":"adb","system":"Android, Pixel 4","shell":"sh","key":"adb"}]' "$K" "$W" "$K" "$P" > "$KLATS_CONFIG/devices.json"
   cat > "$KLATS_ROOT/inbox/nas.toml" <<Z
 title = "$A"
 about = "$B"

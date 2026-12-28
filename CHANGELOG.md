@@ -1,5 +1,12 @@
 # Changes
 
+## 0.9.0
+
+- Windows computers work as other devices: steps run there in PowerShell over SSH, the form copies the command that switches SSH on
+- An Android phone works over the cable, without Termux: USB debugging and `adb` are enough
+- Steps can copy files to a device and back
+- Boards and phones on a cable are described in the language of Klats, not in the language of the Windows driver, and with the name they give themselves
+
 ## 0.8.0
 
 - Claude sees errors and results it has not read yet the next time it uses Klats

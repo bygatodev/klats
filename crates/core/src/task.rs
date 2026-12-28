@@ -34,6 +34,10 @@ impl Ask { pub fn var(&self) -> String { format!("KLATS_{}", self.id.to_uppercas
 fn no(b: &bool) -> bool { !*b }
 fn zero(b: &u64) -> bool { *b == 0 }
 fn nul(b: &u16) -> bool { *b == 0 }
+/// Файл, який крок передає між цим комп'ютером і пристроєм. Відносний шлях на цьому боці рахується від теки завдання.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Copy { pub from: String, #[serde(default, skip_serializing_if = "String::is_empty")] pub to: String }
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Step {
@@ -60,9 +64,12 @@ pub struct Step {
     #[serde(default, skip_serializing_if = "String::is_empty")] pub danger: String,
     /// Файли й теки, які треба скопіювати перед кроком, щоб їх можна було повернути.
     #[serde(default, skip_serializing_if = "Vec::is_empty")] pub backup: Vec<String>,
+    /// Файли на пристрій перед кодом і з пристрою після нього.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub upload: Vec<Copy>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub download: Vec<Copy>,
     #[serde(default)] pub code: String,
 }
-impl Default for Step { fn default() -> Self { Step { title: String::new(), about: String::new(), shell: Shell::native(), admin: false, terminal: false, cwd: String::new(), device: String::new(), host: String::new(), key: String::new(), port: 0, timeout: 0, may_fail: false, ok_codes: vec![], danger: String::new(), backup: vec![], code: String::new() } } }
+impl Default for Step { fn default() -> Self { Step { title: String::new(), about: String::new(), shell: Shell::native(), admin: false, terminal: false, cwd: String::new(), device: String::new(), host: String::new(), key: String::new(), port: 0, timeout: 0, may_fail: false, ok_codes: vec![], danger: String::new(), backup: vec![], upload: vec![], download: vec![], code: String::new() } } }
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Task {
@@ -99,14 +106,17 @@ impl Task {
         Ok(t)
     }
     /// Крок для пристрою завжди йде через SSH, хоч би як було записано оболонку.
-    pub fn fix(&mut self) { for s in &mut self.steps { s.device = s.device.trim().into(); if !s.device.is_empty() && (matches!(s.shell, Shell::Bash | Shell::Sh) || s.shell == Shell::native()) { s.shell = Shell::Ssh; } } }
+    pub fn fix(&mut self) { for s in &mut self.steps { s.device = s.device.trim().into(); if !s.device.is_empty() && (matches!(s.shell, Shell::Bash | Shell::Sh | Shell::Powershell) || s.shell == Shell::native()) { s.shell = Shell::Ssh; } } }
     pub fn check(&self) -> Res<()> {
         if self.steps.is_empty() { return Err("У завданні немає жодного кроку.".into()); }
         for (i, s) in self.steps.iter().enumerate() {
             let bad = |m: &str| Err(format!("Крок {}: {m}", i + 1));
-            if s.code.trim().is_empty() && s.shell != Shell::Manual { return bad("порожній code."); }
+            let copies = s.upload.len() + s.download.len();
+            if s.code.trim().is_empty() && s.shell != Shell::Manual && copies == 0 { return bad("порожній code."); }
+            if copies > 0 && s.device.is_empty() { return bad("upload і download працюють лише разом із device."); }
+            if copies > 100 || s.upload.iter().chain(&s.download).any(|c| c.from.trim().is_empty() || [&c.from, &c.to].iter().any(|p| p.chars().any(|x| x.is_control()))) { return bad("у файла для передачі має бути звичайний шлях from."); }
             if !s.device.is_empty() {
-                if s.shell != Shell::Ssh { return bad("на іншому пристрої працюють лише bash і sh."); }
+                if s.shell != Shell::Ssh { return bad("на іншому пристрої працюють лише bash, sh і powershell."); }
                 if !s.host.is_empty() || !s.key.is_empty() || s.port > 0 { return bad("вкажіть або device, або host: адресу пристрою знає Клац."); }
             }
             if s.shell == Shell::Ssh && !s.backup.is_empty() { return bad("backup копіює лише файли цього комп'ютера. Зробіть копію командою."); }
@@ -152,7 +162,8 @@ mod tests {
         let t = Task::parse("b", "ps1", "\u{feff}# title: Привіт\r\n# admin: yes\r\nGet-Date".as_bytes()).unwrap();
         assert!(t.steps[0].admin && t.title == "Привіт" && t.steps[0].title == "Привіт");
         assert_ne!(Task::parse("b", "cmd", b"dir").unwrap().hash, Task::parse("b", "ps1", b"dir").unwrap().hash);
-        for s in ["", "shell='bash'\n", "shell='sh'\n", "shell='ssh'\n"] { let t = Task::parse("d", "toml", format!("[[step]]\ndevice=' NAS '\n{s}code='x'").as_bytes()).unwrap(); assert_eq!((t.steps[0].shell, t.steps[0].device.as_str()), (Shell::Ssh, "NAS")); }
-        for bad in ["title='x'", "[[step]]\ncode=''", "[[step]]\ncode='x'\ntypo=1", "[[step]]\nshell='ssh'\nhost='-oProxyCommand=x'\ncode='x'", "[[ask]]\nid='a b'\n[[step]]\ncode='x'", "[[step]]\ndevice='NAS'\nhost='a@b'\ncode='x'", "[[step]]\ndevice='NAS'\nshell='python'\ncode='x'", "[[step]]\ndevice='NAS'\nbackup=['/x']\ncode='x'"] { assert!(Task::parse("c", "toml", bad.as_bytes()).is_err(), "{bad}"); }
+        for s in ["", "shell='bash'\n", "shell='sh'\n", "shell='ssh'\n", "shell='powershell'\n"] { let t = Task::parse("d", "toml", format!("[[step]]\ndevice=' NAS '\n{s}code='x'").as_bytes()).unwrap(); assert_eq!((t.steps[0].shell, t.steps[0].device.as_str()), (Shell::Ssh, "NAS")); }
+        let t = Task::parse("d", "toml", b"[[step]]\ndevice='NAS'\nupload=[{from='a.txt',to='/tmp/'}]\ndownload=[{from='/b'}]").unwrap(); assert_eq!(Task::parse("d", "toml", t.to_toml().unwrap().as_bytes()).unwrap().steps, t.steps);
+        for bad in ["[[step]]\nupload=[{from='a'}]\ncode='x'", "[[step]]\ndevice='NAS'\ndownload=[{from=' '}]", "title='x'", "[[step]]\ncode=''", "[[step]]\ncode='x'\ntypo=1", "[[step]]\nshell='ssh'\nhost='-oProxyCommand=x'\ncode='x'", "[[ask]]\nid='a b'\n[[step]]\ncode='x'", "[[step]]\ndevice='NAS'\nhost='a@b'\ncode='x'", "[[step]]\ndevice='NAS'\nshell='python'\ncode='x'", "[[step]]\ndevice='NAS'\nbackup=['/x']\ncode='x'"] { assert!(Task::parse("c", "toml", bad.as_bytes()).is_err(), "{bad}"); }
     }
 }

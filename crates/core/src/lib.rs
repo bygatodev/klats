@@ -6,6 +6,7 @@ pub mod compose;
 pub mod connect;
 pub mod device;
 pub mod elevate;
+pub mod far;
 pub mod lang;
 pub mod live;
 pub mod moved;

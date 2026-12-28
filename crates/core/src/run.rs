@@ -8,7 +8,8 @@ use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Job { pub shell: Shell, pub code: String, pub cwd: String, pub env: Vec<(String, String)>, pub host: String, pub key: String, #[serde(default)] pub port: u16, pub terminal: bool, pub timeout: u64, #[serde(default)] pub sudo: bool, #[serde(default)] pub here: bool, #[serde(default)] pub device: Option<crate::device::Device> }
+pub struct Job { pub shell: Shell, pub code: String, pub cwd: String, pub env: Vec<(String, String)>, pub host: String, pub key: String, #[serde(default)] pub port: u16, pub terminal: bool, pub timeout: u64, #[serde(default)] pub sudo: bool, #[serde(default)] pub here: bool, #[serde(default)] pub device: Option<crate::device::Device>, #[serde(default)] pub up: Vec<(PathBuf, String)>, /// Звідки, куди, і чи це тека завдання.
+    #[serde(default)] pub down: Vec<(String, PathBuf, bool)> }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum End { Code(i32), Stopped, Timeout, Failed(String) }
 pub enum Ctl { Input(String), Stop }
@@ -18,7 +19,7 @@ pub enum Ev { Out(Vec<u8>), End(End) }
 pub enum Via { Window, Console }
 
 impl Job {
-    pub fn new(s: &Step, code: &str, env: Vec<(String, String)>) -> Self { Job { shell: s.shell, code: code.replace("\r\n", "\n"), cwd: if s.shell == Shell::Ssh { s.cwd.trim().into() } else { expand(&s.cwd) }, env, host: s.host.clone(), key: expand(&s.key), port: s.port, terminal: s.terminal, timeout: s.timeout, sudo: false, here: false, device: None } }
+    pub fn new(s: &Step, code: &str, env: Vec<(String, String)>) -> Self { Job { shell: s.shell, code: code.replace("\r\n", "\n"), cwd: if s.shell == Shell::Ssh { s.cwd.trim().into() } else { expand(&s.cwd) }, env, host: s.host.clone(), key: expand(&s.key), port: s.port, terminal: s.terminal, timeout: s.timeout, sudo: false, here: false, device: None, up: vec![], down: vec![] } }
 }
 /// ~ та %ЗМІННА% у шляхах.
 pub fn expand(p: &str) -> String {
@@ -102,7 +103,7 @@ fn remote(j: &Job) -> String { format!("{}{{\n{}\n}} </dev/null\n", exports(j), 
 
 /// Власний Read-Host: звичайний без консолі ховає саме запитання.
 pub(crate) const PRELUDE: &str = "try{$u=New-Object Text.UTF8Encoding $false;[Console]::OutputEncoding=$u;$OutputEncoding=$u}catch{};try{[Console]::InputEncoding=$u}catch{};try{$Host.UI.RawUI.BufferSize=New-Object Management.Automation.Host.Size(200,3000)}catch{};if($PSStyle){$PSStyle.OutputRendering='PlainText'};$ProgressPreference='SilentlyContinue';Remove-Variable u -ErrorAction SilentlyContinue;function global:Read-Host{param([Parameter(Position=0,ValueFromRemainingArguments=$true)]$Prompt,[switch]$AsSecureString,[switch]$MaskInput)if($Prompt){Write-Host (($Prompt -join ' ')+':')};$l=[Console]::In.ReadLine();if($AsSecureString){$s=New-Object Security.SecureString;foreach($c in ([string]$l).ToCharArray()){$s.AppendChar($c)};$s}else{$l}};";
-const PS: &str = "$global:LASTEXITCODE=0;& $env:KLATS_SCRIPT;$k=$?;if($LASTEXITCODE){exit $LASTEXITCODE};if(!$k){exit 1};exit 0";
+pub(crate) const PS: &str = "$global:LASTEXITCODE=0;& $env:KLATS_SCRIPT;$k=$?;if($LASTEXITCODE){exit $LASTEXITCODE};if(!$k){exit 1};exit 0";
 const PST: &str = "try{Start-Transcript -Path $env:KLATS_LOG|Out-Null}catch{};$rc=1;$global:LASTEXITCODE=0;try{& $env:KLATS_SCRIPT;$rc=if($LASTEXITCODE){$LASTEXITCODE}elseif($?){0}else{1}}catch{$_|Out-Host};try{Stop-Transcript|Out-Null}catch{};[void](Read-Host '@CLOSE');exit $rc";
 
 /// Змінні для роботи без консолі: UTF-8, без кольорів і посторінкового перегляду.
@@ -128,7 +129,7 @@ pub fn guard_main(pid: i32) {
 fn mark(t: &Path) -> String { format!("\u{1}{}:", t.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()) }
 /// Команда і текст для її stdin.
 fn command(j: &Job, t: &Path) -> Res<(Command, Option<String>)> {
-    let exe = program(j.shell)?;
+    let exe = match &j.device { Some(d) => d.exe()?, None => program(j.shell)? };
     let file = t.join(format!("script.{}", j.shell.ext()));
     let body: Vec<u8> = match j.shell {
         // Windows PowerShell без BOM читає файл у старому кодуванні.
@@ -157,7 +158,8 @@ fn command(j: &Job, t: &Path) -> Res<(Command, Option<String>)> {
                 if !j.terminal { a.extend(["-o".into(), "BatchMode=yes".into()]); }
                 a.extend(["--".into(), j.host.clone()]); a
             };
-            if j.terminal { let cd = if j.cwd.is_empty() { String::new() } else if let Some(r) = j.cwd.strip_prefix("~/") { format!("cd \"$HOME\"/{} || exit 1\n", quote(r)) } else if j.cwd == "~" { String::new() } else { format!("cd {} || exit 1\n", quote(&j.cwd)) }; a.push(format!("{sh} -c {}", quote(&format!("{}{cd}{}", exports(j), j.code)))); }
+            if sh == "powershell" { if j.terminal { a.push(crate::far::window(j)?); } else { let (c, t) = crate::far::boss(j, &mark(t)); a.push(c); stdin = Some(t); } }
+            else if j.terminal { let cd = if j.cwd.is_empty() { String::new() } else if let Some(r) = j.cwd.strip_prefix("~/") { format!("cd \"$HOME\"/{} || exit 1\n", quote(r)) } else if j.cwd == "~" { String::new() } else { format!("cd {} || exit 1\n", quote(&j.cwd)) }; a.push(format!("{sh} -c {}", quote(&format!("{}{cd}{}", exports(j), j.code)))); }
             else { a.push(format!("{sh} -s")); stdin = Some(crate::device::wrap(sh, &j.code, &exports(j), &j.cwd, &mark(t))); }
             c.args(a);
         }
@@ -226,6 +228,13 @@ unsafe fn limit(job: windows::Win32::Foundation::HANDLE, f: windows::Win32::Syst
 impl Drop for Tree { fn drop(&mut self) { unsafe { limit(self.job, Default::default()); let _ = windows::Win32::Foundation::CloseHandle(self.job); } } }
 
 pub fn local(j: &Job, rx: &Receiver<Ctl>, on: std::sync::Arc<impl Fn(Ev) + Send + Sync + 'static>) -> End {
+    let Some(d) = j.device.as_ref().filter(|_| !j.up.is_empty() || !j.down.is_empty()) else { return body(j, rx, on) };
+    for (a, b) in &j.up { if let Err(e) = crate::far::push(d, a, b, j.timeout, rx, &*on) { return e; } }
+    let e = if j.code.trim().is_empty() { End::Code(0) } else { body(j, rx, on.clone()) };
+    if e == End::Code(0) { for (a, b, ours) in &j.down { if let Err(e) = crate::far::pull(d, a, b, *ours, j.timeout, rx, &*on) { return e; } } }
+    e
+}
+fn body(j: &Job, rx: &Receiver<Ctl>, on: std::sync::Arc<impl Fn(Ev) + Send + Sync + 'static>) -> End {
     let r = (|| -> Res<End> {
         let t = Temp::new()?;
         if j.terminal { return terminal(j, &t.0, rx, &*on); }

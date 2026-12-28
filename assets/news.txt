@@ -1,14 +1,8 @@
-uk Помилки й результати, яких Claude ще не прочитав, він бачить під час першого ж звернення до Клаца
-uk Кнопка «Передати Claude» копіює підсумок і відкриває вікно Claude
-uk Ширину списку й висоту полів коду та виводу можна змінити мишкою
-uk Клац сам дізнається про нову версію й перевіряє її підпис
-uk Завдання в черзі мають колір: нове біле, виконане зелене, виконане частково оранжеве, невиконане червоне
-uk У вузькому вікні черга стає мініатюрами
-uk Кнопка «Знайти пристрої» показує роутери, NAS і комп'ютери в мережі, а також плати ESP, STM, Arduino й телефони на кабелі
-en Claude sees errors and results it has not read yet the next time it uses Klats
-en The Hand over to Claude button copies the result and opens the Claude window
-en The list width and the height of code and output can be changed with the mouse
-en Klats finds new versions by itself and checks their signature
-en Tasks in the queue have a color: new is white, done is green, partly done is orange, failed is red
-en In a narrow window the queue turns into small tiles
-en The Find devices button shows routers, NAS and computers on the network, and ESP, STM, Arduino boards and phones on a cable
+uk Комп'ютери з Windows працюють як інші пристрої: кроки виконує PowerShell через SSH
+uk Телефон Android працює просто по кабелю, без Termux
+uk Кроки передають файли на пристрій і назад
+uk Назви плат і телефонів на кабелі показано мовою Клаца
+en Windows computers work as other devices: steps run in PowerShell over SSH
+en An Android phone works over the cable, without Termux
+en Steps copy files to a device and back
+en Boards and phones on a cable are named in the language of Klats

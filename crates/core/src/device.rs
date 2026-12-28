@@ -17,6 +17,8 @@ pub struct Device {
     /// Відкритий ключ пристрою, який людина підтвердила: «ssh-ed25519 AAAA…».
     pub key: String,
     pub checked: String,
+    /// Порожньо: SSH. «adb»: телефон Android по кабелю, host тоді серійний номер.
+    pub via: String,
 }
 fn file() -> PathBuf { config_dir().join("devices.json") }
 /// Помилку читання показуємо: мовчки порожній список під час збереження стер би пристрої.
@@ -36,12 +38,13 @@ pub fn remove(id: &str) -> Res<()> { let mut v = load()?; v.retain(|d| d.id != i
 
 impl Device {
     pub fn new() -> Res<Self> { Ok(Device { id: format!("klats-{}", crate::random()?), ..Default::default() }) }
-    pub fn address(&self) -> String { format!("{}@{}{}", self.user, self.host, if self.port > 0 && self.port != 22 { format!(":{}", self.port) } else { String::new() }) }
+    pub fn address(&self) -> String { if self.via == "adb" { return crate::lang::tr("по кабелю").into(); } format!("{}@{}{}", self.user, self.host, if self.port > 0 && self.port != 22 { format!(":{}", self.port) } else { String::new() }) }
     pub fn check(&self) -> Res<()> {
         let n = self.name.trim();
         if n.is_empty() || n.chars().count() > 24 || n.chars().any(crate::risk::hidden) { return Err("Назва пристрою: від 1 до 24 символів.".into()); }
+        if self.via == "adb" { return if self.host.is_empty() || self.host.starts_with('-') || !self.host.chars().all(|c| c.is_ascii_alphanumeric() || ".-_:()[]".contains(c)) { Err("Телефон має незвичний серійний номер.".into()) } else { Ok(()) }; }
         // Лише звичайні символи: SSH частину з них розкриває сам.
-        if self.user.is_empty() || self.user.starts_with('-') || !self.user.chars().all(|c| c.is_alphanumeric() || "._-+\\$".contains(c)) { return Err("Вкажіть користувача пристрою, без пробілів і знака @.".into()); }
+        if self.user.is_empty() || self.user.starts_with('-') || self.user.contains(" -") || self.user.trim() != self.user || !self.user.chars().all(|c| c.is_alphanumeric() || "._-+\\$ ".contains(c)) { return Err("Вкажіть користувача пристрою, без знака @.".into()); }
         if self.host.is_empty() || self.host.starts_with('-') || !self.host.chars().all(|c| c.is_alphanumeric() || ".-_:%".contains(c)) { return Err("Вкажіть адресу пристрою, наприклад 192.168.1.20.".into()); }
         Ok(())
     }
@@ -55,11 +58,14 @@ impl Device {
     /// Параметри для кроку завдання. Незнайомий пристрій не приймається.
     pub(crate) fn ready(&self, t: &Path, tty: bool) -> Res<Vec<String>> {
         self.check()?;
+        if self.via == "adb" { return Ok(vec!["-s".into(), self.host.clone(), "shell".into(), if tty { "-t" } else { "-T" }.into()]); }
         if self.key.is_empty() { return Err(format!("Пристрій «{}» ще не перевірено: Налаштування, Пристрої.", self.name)); }
         std::fs::write(t.join("known"), format!("{} {}\n", self.id, self.key)).map_err(|e| e.to_string())?;
         let mut a = self.args(t, tty, "yes"); a.extend(["--".into(), self.host.clone()]); Ok(a)
     }
-    pub fn sh(&self) -> &str { if self.shell == "sh" { "sh" } else { "bash" } }
+    pub fn sh(&self) -> &str { match self.shell.as_str() { "sh" => "sh", "powershell" => "powershell", _ => "bash" } }
+    /// Програма, через яку Клац говорить із пристроєм.
+    pub(crate) fn exe(&self) -> Res<PathBuf> { if self.via == "adb" { crate::far::adb().ok_or_else(|| crate::far::NO_ADB.into()) } else { tool("ssh") } }
 }
 /// SSH сам розкриває % у шляхах, а зворотні скісні у лапках читає як керівні.
 fn esc(p: &Path) -> String { let s = p.display().to_string().replace('%', "%%"); if cfg!(windows) { s.replace('\\', "/") } else { s } }
@@ -94,13 +100,14 @@ pub fn public_key() -> Res<String> {
     Ok(s)
 }
 /// Команда, яку людина виконує на самому пристрої, щоб він приймав ключ Клаца.
-pub fn invite() -> Res<String> {
+pub fn invite(d: &Device) -> Res<String> {
+    if d.sh() == "powershell" { return Ok(crate::far::invite(&public_key()?)); }
     // OpenWrt для root читає ключі лише з теки Dropbear. Без подвійних лапок: рядок іде ще й через командний рядок Windows.
     let k = public_key()?; Ok(format!("umask 077; f=~/.ssh/authorized_keys; if [ -f /etc/openwrt_release ] && [ ~ = /root ]; then f=/etc/dropbear/authorized_keys; fi; mkdir -p ${{f%/*}} && touch $f && {{ grep -qF '{0}' $f || printf '\\n%s\\n' '{0}' >> $f; }} && echo OK", k))
 }
 fn tool(n: &str) -> Res<PathBuf> { find(n).ok_or_else(|| if cfg!(windows) { "Немає програми SSH. Увімкніть «Клієнт OpenSSH» у додаткових компонентах Windows.".into() } else { "Немає програми SSH. Встановіть пакет openssh-client.".to_string() }) }
 /// Коротка команда без вікна: текст у stdin, вивід назад, обмежений час.
-fn talk(c: &mut Command, text: &str, secs: u64) -> Res<(bool, String)> {
+pub(crate) fn talk(c: &mut Command, text: &str, secs: u64) -> Res<(bool, String)> {
     use std::io::{Read, Write};
     let (mut r, w) = std::io::pipe().map_err(|e| e.to_string())?;
     crate::run::clean(c); crate::run::detach(c);
@@ -117,7 +124,9 @@ pub const CHANGED: &str = "Пристрій показав інший ключ. 
 /// Помилки SSH звичайними словами. None: причина не відома.
 pub fn explain(o: &str) -> Option<&'static str> {
     let l = o.to_lowercase(); let has = |v: &[&str]| v.iter().any(|x| l.contains(x));
-    Some(if has(&["identification has changed", "host key verification failed", "no matching host key"]) { CHANGED }
+    Some(if has(&["device unauthorized", "device still authorizing"]) { "Телефон не дозволив доступ. Розблокуйте його й підтвердьте налагодження USB." }
+        else if l.contains("device '") && l.contains("not found") || has(&["no devices/emulators", "device offline"]) { "Телефона немає на кабелі. Під'єднайте його й перевірте налагодження USB." }
+        else if has(&["identification has changed", "host key verification failed", "no matching host key"]) { CHANGED }
         else if has(&["permission denied", "too many authentication"]) { "Пристрій не прийняв ключ Клаца." }
         else if has(&["connection refused"]) { "Пристрій на місці, але SSH на ньому вимкнено або порт інший." }
         else if has(&["could not resolve", "name or service not known", "no such host"]) { "Такої адреси немає. Перевірте назву або вкажіть IP." }
@@ -131,23 +140,33 @@ pub enum Found { /// Усе працює, відомості записано.
     Ready(Device), /// Пристрій озвався, але ключа ще не приймає.
     Locked(Device) }
 const PROBE: &str = r#"echo KLATS-PROBE; echo "sh=$(command -v bash >/dev/null 2>&1 && echo bash || echo sh)"; echo "os=$(uname -s 2>/dev/null)"; m=$(getprop ro.product.model 2>/dev/null); if [ -n "$m" ]; then echo "name=Android, $m"; elif [ -r /etc/os-release ]; then (. /etc/os-release; echo "name=$PRETTY_NAME"); elif command -v sw_vers >/dev/null 2>&1; then echo "name=macOS $(sw_vers -productVersion)"; fi; echo KLATS-END"#;
+fn said(o: &str) -> String { format!("Не вдалося з'єднатися: {}", o.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("")) }
+/// Записує те, що пристрій сказав про себе. false: відповідь неповна.
+fn fill(d: &mut Device, o: &str) -> bool {
+    let val = |k: &str| o.lines().find_map(|l| l.strip_prefix(k)).map(|s| s.chars().filter(|c| !crate::risk::hidden(*c)).take(60).collect::<String>().trim().to_string()).unwrap_or_default();
+    if !o.contains("KLATS-PROBE") || !o.contains("KLATS-END") { return false; }
+    d.shell = match val("sh=").as_str() { "bash" => "bash", "powershell" => "powershell", _ => "sh" }.into();
+    d.system = [val("name="), val("os=")].into_iter().find(|s| !s.is_empty()).unwrap_or_default(); d.checked = now("%Y-%m-%d %H:%M"); true
+}
 /// З'єднується й дізнається про пристрій. Ключ пристрою, якого ще не знаємо, повертає для підтвердження.
 pub fn probe(mut d: Device) -> Res<Found> {
-    d.check()?; public_key()?;
+    d.check()?;
+    if d.via == "adb" {
+        let (_, o) = talk(Command::new(d.exe()?).args(["-s", &d.host, "shell", "-T", "sh -s"]), &format!("{PROBE}\n"), 25)?;
+        return if fill(&mut d, &o) { d.key = "adb".into(); Ok(Found::Ready(d)) } else { Err(explain(&o).map_or_else(|| said(&o), String::from)) };
+    }
+    public_key()?;
+    // Windows упізнаємо за привітанням SSH, ще до входу.
+    if crate::seek::banner(&d.host, if d.port == 0 { 22 } else { d.port }).to_lowercase().contains("for_windows") { d.shell = "powershell".into(); } else if d.sh() == "powershell" { d.shell.clear(); }
+    let win = d.sh() == "powershell";
     let ssh = tool("ssh")?; let t = Temp::new()?; let known = t.0.join("known");
     if !d.key.is_empty() { std::fs::write(&known, format!("{} {}\n", d.id, d.key)).map_err(|e| e.to_string())?; }
-    let mut c = Command::new(ssh); c.args(d.args(&t.0, false, if d.key.is_empty() { "accept-new" } else { "yes" })).arg("--").arg(&d.host).arg("sh -s");
-    let (_, o) = talk(&mut c, &format!("{PROBE}\n"), 25)?;
+    let mut c = Command::new(ssh); c.args(d.args(&t.0, false, if d.key.is_empty() { "accept-new" } else { "yes" })).arg("--").arg(&d.host).arg(if win { crate::far::who() } else { "sh -s".into() });
+    let (_, o) = talk(&mut c, &if win { String::new() } else { format!("{PROBE}\n") }, 25)?;
     if d.key.is_empty() { d.key = std::fs::read_to_string(&known).unwrap_or_default().lines().find_map(|l| l.split_once(' ').filter(|x| x.0 == d.id).map(|x| x.1.trim().to_string())).unwrap_or_default(); }
-    let val = |k: &str| o.lines().find_map(|l| l.strip_prefix(k)).map(|s| s.chars().filter(|c| !crate::risk::hidden(*c)).take(60).collect::<String>().trim().to_string()).unwrap_or_default();
-    if o.contains("KLATS-PROBE") && o.contains("KLATS-END") && !d.key.is_empty() {
-        d.shell = if val("sh=") == "bash" { "bash" } else { "sh" }.into();
-        d.system = [val("name="), val("os=")].into_iter().find(|s| !s.is_empty()).unwrap_or_default(); d.checked = now("%Y-%m-%d %H:%M");
-        return Ok(Found::Ready(d));
-    }
+    if !d.key.is_empty() && fill(&mut d, &o) { return Ok(Found::Ready(d)); }
     if !d.key.is_empty() && o.to_lowercase().contains("permission denied") { return Ok(Found::Locked(d)); }
-    if ["is not recognized", "commandnotfound"].iter().any(|x| o.to_lowercase().contains(x)) { return Err("Це комп'ютер із Windows. Поки що підтримуються Linux, NAS, macOS і Android із Termux.".into()); }
-    Err(explain(&o).map_or_else(|| format!("Не вдалося з'єднатися: {}", o.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("")), String::from))
+    Err(explain(&o).map_or_else(|| said(&o), String::from))
 }
 /// Відбиток ключа, як його показує ssh-keygen -l: SHA256:…
 pub fn print(key: &str) -> String {
@@ -157,9 +176,9 @@ pub fn print(key: &str) -> String {
 }
 /// Окреме вікно, де людина вводить пароль самому SSH: Клац його не бачить. Повертається, коли вікно закрилося.
 pub fn unlock(d: &Device) -> Res<()> {
-    d.check()?; let cmd = invite()?; let t = Temp::new()?;
+    d.check()?; let cmd = invite(d)?; let cmd = if d.sh() == "powershell" { crate::far::encoded(&cmd) } else { format!("sh -c {}", crate::run::quote(&cmd)) }; let t = Temp::new()?;
     std::fs::write(t.0.join("known"), format!("{} {}\n", d.id, d.key)).map_err(|e| e.to_string())?;
-    let mut a = d.args(&t.0, true, "yes"); a.extend(["-o".into(), "PreferredAuthentications=password,keyboard-interactive".into(), "-o".into(), "NumberOfPasswordPrompts=3".into(), "--".into(), d.host.clone(), format!("sh -c {}", crate::run::quote(&cmd))]);
+    let mut a = d.args(&t.0, true, "yes"); a.extend(["-o".into(), "PreferredAuthentications=password,keyboard-interactive".into(), "-o".into(), "NumberOfPasswordPrompts=3".into(), "--".into(), d.host.clone(), cmd]);
     crate::run::window(tool("ssh")?, a, &t.0)
 }
 /// Для Claude: лише назви та системи, без адрес.
@@ -212,7 +231,7 @@ mod tests {
         let p = |s: &str| { let (u, h, p) = parse(s); (u.unwrap_or_default(), h, p.unwrap_or(0)) };
         for (s, u, h, n) in [("192.168.1.5", "", "192.168.1.5", 0), ("bob@nas.local:2222", "bob", "nas.local", 2222), ("ssh -p 8022 u0_a1@10.0.0.2", "u0_a1", "10.0.0.2", 8022), ("fe80::1", "", "fe80::1", 0), ("a@[::1]:22", "a", "::1", 22), ("", "", "", 0)] { assert_eq!(p(s), (u.into(), h.into(), n), "{s}"); }
         let d = |u: &str, h: &str| Device { name: "NAS".into(), user: u.into(), host: h.into(), ..Default::default() }.check().is_ok();
-        assert!(d("bob", "nas") && d("u0_a1", "fe80::1%eth0")); for (u, h) in [("-oX", "a"), ("a", "-oProxyCommand=x"), ("a b", "c"), ("a", "b;c"), ("a", "$(x)"), ("", "a"), ("a", ""), ("a@b", "c"), ("a`x`", "c")] { assert!(!d(u, h), "{u} {h}"); }
+        assert!(d("bob", "nas") && d("Іван Коваль", "nas") && d("u0_a1", "fe80::1%eth0")); for (u, h) in [("-oX", "a"), ("a", "-oProxyCommand=x"), ("a -b", "c"), ("a ", "c"), ("a", "b;c"), ("a", "$(x)"), ("", "a"), ("a", ""), ("a@b", "c"), ("a`x`", "c")] { assert!(!d(u, h), "{u} {h}"); }
         assert_eq!(print("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"), "SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU");
     }
     /// Оболонки, які трапляються на NAS і телефонах.

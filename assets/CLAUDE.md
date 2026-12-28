@@ -47,8 +47,10 @@ Step fields, all optional except `code`:
 | `admin = true` | asks for administrator rights (UAC, pkexec, sudo). Not for ssh, wsl, manual |
 | `terminal = true` | separate console window, for programs that need a real terminal (password prompts, menus, full-screen tools). CMD output is not captured there |
 | `cwd` | working folder; `~` and `%NAME%` are expanded. Default: home folder. With `device` or `host` it is a folder there |
-| `device` | name of another device from `devices` in `machine.json` (Linux, NAS, macOS, Android with Termux). The code runs there in its `shell`; leave `shell` out. Addresses and keys are set up by the user and are not shown to you |
+| `device` | name of another device from `devices` in `machine.json` (Windows, Linux, NAS, routers, macOS, Android). The code runs there in its `shell` (`bash`, `sh`, or `powershell` 5.1 on Windows): write for that shell and leave the `shell` field out. Addresses and keys are set up by the user and are not shown to you |
 | `host`, `key`, `port` | `ssh`: `user@host`, optional key path and port (Termux on Android listens on 8022); `wsl`: `host` is the distribution |
+| `upload = [{ from = "a.zip", to = "/tmp/" }]` | with `device`: files put on the device before the code runs. `from`: on this computer, relative to `KLATS_FILES`. `to`: a file, or a folder ending with `/`; default is the home folder (`/sdcard/Download/` on a phone over the cable). An existing file there is replaced: say so in `danger` |
+| `download = [{ from = "~/log.txt" }]` | with `device`: files taken from it after the code ends with 0. `to` is by default `KLATS_FILES`, so `klats_read` can read them. A file elsewhere on this computer is never overwritten. Single files only: pack a folder into an archive first. `code` may be empty when a step only copies |
 | `timeout` | seconds, no limit by default |
 | `may_fail = true` | failure does not stop "Run all" |
 | `ok_codes = [1, 3]` | extra exit codes that mean success (robocopy: 1 to 7) |
@@ -73,7 +75,7 @@ A plain `.ps1`, `.cmd`, `.bat`, `.sh` or `.py` file in `inbox` also works as a o
 - Asked values arrive as environment variables `KLATS_<ID>`; quote them. Use `secret` for passwords: they are hidden in the output and never written to disk. Never put a password in `code`.
 - The user can answer a program that waits for input, PowerShell `Read-Host` included, but bash hides the text of `read -p`: print the question with `printf` first. End the question with `:` or `?`: Klats then highlights the answer field, which is right under the step's output.
 - For another computer or phone use `device`, not `host`. If the device is not in the list, ask the user to add it: Settings, Devices. Say in `about` which device the step changes.
-- On a device the code has no input and no terminal, so `sudo` cannot ask for a password there: set `terminal = true` for such a step. `KLATS_FILES`, `backup` and `admin` work only on this computer; a device with `shell` = `sh` has no bash features.
+- On a device the code has no input and no terminal, so `sudo` cannot ask for a password there: set `terminal = true` for such a step. `KLATS_FILES`, `backup` and `admin` work only on this computer: use `upload` and `download` for files. A device with `shell` = `sh` has no bash features; an Android phone over the cable has only `sh` and toybox, without root. On Windows an administrator account has full rights over SSH, there is no UAC question; programs started from a step may be closed when it ends.
 - If the connection is lost, the device stops the step by itself. The report says so: check the state before repeating.
 - `ssh` steps with `host` cannot type a password: use a key, or `terminal = true`.
 - Files for a task, both ways: `files/<id>/`, available as `KLATS_FILES`.

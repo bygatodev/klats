@@ -9,7 +9,7 @@ use std::time::Duration;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Hit { pub host: String, pub port: u16, /// Здогад, що це за пристрій.
     pub what: &'static str, /// Ім'я для входу, якщо його можна вгадати.
-    pub user: &'static str, pub fits: bool }
+    pub user: &'static str }
 const PORTS: [u16; 2] = [22, 8022];
 
 /// Адреси мережі, у якій стоїть ip. Велику мережу звужуємо до 254 сусідів: повна йшла б хвилинами.
@@ -20,19 +20,22 @@ fn near(ip: Ipv4Addr, prefix: u8) -> Vec<Ipv4Addr> {
 }
 fn guess(banner: &str, a: Ipv4Addr, port: u16) -> Option<Hit> {
     let b = banner.lines().find(|l| l.starts_with("SSH-"))?.to_lowercase(); let gate = a.octets()[3] == 1;
-    let (what, user, fits) = if b.contains("for_windows") { ("Windows, поки не підтримується", "", false) }
-        else if port == 8022 { ("Схоже на телефон із Termux", "", true) }
-        else if b.contains("dropbear") { ("Схоже на роутер або іншу малу систему", "root", true) }
-        else if b.contains("raspbian") { ("Raspberry Pi", "", true) } else if b.contains("ubuntu") { ("Ubuntu або схожа система", "", true) } else if b.contains("debian") { ("Debian або схожа система", "", true) }
-        else if gate { ("Схоже на роутер", "root", true) } else { ("Комп'ютер або NAS", "", true) };
-    Some(Hit { host: a.to_string(), port, what, user, fits })
+    let (what, user) = if b.contains("for_windows") { ("Комп'ютер із Windows", "") }
+        else if port == 8022 { ("Схоже на телефон із Termux", "") }
+        else if b.contains("dropbear") { ("Схоже на роутер або іншу малу систему", "root") }
+        else if b.contains("raspbian") { ("Raspberry Pi", "") } else if b.contains("ubuntu") { ("Ubuntu або схожа система", "") } else if b.contains("debian") { ("Debian або схожа система", "") }
+        else if gate { ("Схоже на роутер", "root") } else { ("Комп'ютер або NAS", "") };
+    Some(Hit { host: a.to_string(), port, what, user })
 }
-fn knock(a: Ipv4Addr, port: u16) -> Option<Hit> {
-    let mut s = TcpStream::connect_timeout(&SocketAddr::from((a, port)), Duration::from_millis(700)).ok()?;
+fn knock(a: Ipv4Addr, port: u16) -> Option<Hit> { guess(&hello(SocketAddr::from((a, port)), 700)?, a, port) }
+/// Привітання SSH пристрою, адресу якого вказала людина. Порожньо, якщо він мовчить.
+pub(crate) fn banner(host: &str, port: u16) -> String { use std::net::ToSocketAddrs; (host, port).to_socket_addrs().into_iter().flatten().take(3).find_map(|a| hello(a, 4000)).unwrap_or_default() }
+fn hello(a: SocketAddr, ms: u64) -> Option<String> {
+    let mut s = TcpStream::connect_timeout(&a, Duration::from_millis(ms)).ok()?;
     s.set_read_timeout(Some(Duration::from_millis(1500))).ok()?;
     let (mut b, mut n) = ([0u8; 255], 0);
     while n < b.len() && !b[..n].contains(&b'\n') { match s.read(&mut b[n..]) { Ok(0) | Err(_) => break, Ok(k) => n += k } }
-    guess(&String::from_utf8_lossy(&b[..n]), a, port)
+    Some(String::from_utf8_lossy(&b[..n]).into_owned())
 }
 /// Шукає й одразу віддає знайдене; step отримує частку від 0 до 1.
 pub fn search(found: impl Fn(Hit) + Sync, step: impl Fn(f32) + Sync) {
@@ -57,7 +60,7 @@ mod tests {
         for (a, p) in [([100, 110, 2, 3], 32), ([8, 8, 8, 8], 24), ([10, 0, 0, 1], 31)] { assert!(near(a.into(), p).is_empty()); }
         let g = |b: &str, last, port| guess(b, Ipv4Addr::new(192, 168, 8, last), port);
         assert!(g("HTTP/1.1 400", 1, 22).is_none() && g("", 1, 22).is_none());
-        assert_eq!(g("SSH-2.0-dropbear_2024.86\r\n", 1, 22).unwrap().user, "root"); assert!(!g("SSH-2.0-OpenSSH_for_Windows_9.5", 5, 22).unwrap().fits);
+        assert_eq!(g("SSH-2.0-dropbear_2024.86\r\n", 1, 22).unwrap().user, "root"); assert!(g("SSH-2.0-OpenSSH_for_Windows_9.5", 5, 22).unwrap().what.contains("Windows"));
         assert!(g("SSH-2.0-OpenSSH_10.0", 9, 8022).unwrap().what.contains("Termux"));
     }
     #[test]
