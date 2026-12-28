@@ -36,6 +36,23 @@ pub fn run() -> bool {
     if s.claude { let _ = crate::connect::on(); }
     true
 }
+/// Старий міст живе, доки Claude Desktop не перезапустять. Він сам відкривав старе вікно «Пульт», а те повертало свій запис у налаштування Claude.
+/// Тому під час кожного запуску: старе вікно закрити, самочинне підключення вимкнути, а на місце старого моста покласти теперішню програму.
+pub fn retire() {
+    let Some(old) = old_config() else { return };
+    let _ = calm(&old); stop_old(&old); let _ = calm(&old);
+    let _ = crate::connect::forget_old();
+    let p = old.join("bridge").join(OLD_BRIDGE); if !p.is_file() { return; }
+    if let Some(me) = std::env::current_exe().ok().and_then(|e| std::fs::read(e).ok()) { let _ = crate::connect::swap(&p, &me); }
+}
+const OLD_BRIDGE: &str = "pult-mcp.exe";
+fn calm(old: &Path) -> Res<()> {
+    let p = old.join("settings.json"); let mut v: serde_json::Value = serde_json::from_slice(&std::fs::read(&p).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    if v["claude"] == false { return Ok(()); }
+    v["claude"] = false.into(); write(&p, v.to_string().as_bytes())
+}
+/// Нас запустив старий міст замість свого вікна.
+pub fn from_old_bridge() -> bool { std::env::current_exe().is_ok_and(|e| e.file_name().is_some_and(|n| n.eq_ignore_ascii_case(OLD_BRIDGE))) }
 #[cfg(test)]
 mod tests {
     #[test]
@@ -45,6 +62,7 @@ mod tests {
         std::fs::write(o.join("settings.json"), serde_json::json!({ "root": r, "zoom": 1.2, "claude": true, "extra": 1 }).to_string()).unwrap();
         let s = super::carry(&o, &n).unwrap(); assert_eq!((s.root.clone(), s.zoom, s.claude), (d.join("Klats"), 1.2, true)); assert!(d.join("Klats/library/a.toml").is_file() && !r.exists() && n.join("settings.json").is_file());
         assert!(std::fs::read_to_string(o.join("settings.json")).unwrap().contains("Klats"));
+        super::calm(&o).unwrap(); let v: serde_json::Value = serde_json::from_slice(&std::fs::read(o.join("settings.json")).unwrap()).unwrap(); assert!(v["claude"] == false && v["extra"] == 1 && v["root"].as_str().unwrap().ends_with("Klats"));
         // Зайняте місце: дані лишаються, де були.
         std::fs::create_dir_all(&r).unwrap(); assert_eq!(super::root(&r), r); let _ = std::fs::remove_dir_all(d);
     }

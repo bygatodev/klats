@@ -11,9 +11,12 @@
 - A changed task file resets the task, locks the button for a moment and shows what changed
 - Hidden and direction-changing characters in the code are shown
 - The list of other devices and the key for them are kept in the settings of Klats, outside the exchange folder. Claude sees only the names and systems, and a task cannot change where a name leads
+- The network search runs only when you press the button. It looks at ports 22 and 8022 in your own private networks, reads the SSH greeting and sends nothing
+- Claude can see which boards, programmers and phones are connected by cable: the kind, the name and the port, without serial numbers
 - Klats connects only to a device whose key you have confirmed. If another device answers at that address, the code is not sent
 - The device password is typed into SSH itself in a separate window, Klats does not see it
 - Values of secret fields and answers to password prompts are masked in the output and never written to disk. Very short ones, up to three characters, are not masked in the output
+- A fake update: the installer is checked against an Ed25519 signature, older versions are refused. The private key is not on GitHub
 
 ## What it does not protect against
 

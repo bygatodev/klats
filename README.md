@@ -67,8 +67,8 @@ Then just ask, for example: "Show free disk space through Klats".
 
 ## Other devices
 
-1. Turn SSH on the device on. Linux: `sudo apt install openssh-server`. NAS: a switch in its settings. Android: `pkg install openssh`, then `sshd` in Termux, port 8022.
-2. In Klats open **Settings → Add a device**, enter a name and the address, press **Check**.
+1. Turn SSH on the device on. Linux: `sudo apt install openssh-server`. NAS: a switch in its settings. Android: `pkg install openssh`, then `passwd` and `sshd` in Termux, port 8022. The **Find devices** button lists devices that already have SSH on, and boards, programmers and phones connected by cable: Claude sees their ports and can suggest how to flash them.
+2. In Klats open **Settings → Devices → Add a device**, enter a name and the address, press **Check**.
 3. Type the device password once in the window that opens, or run the copied command on the device. After that Klats logs in with its own key.
 
 Then ask: "Through Klats check the disks on the NAS". The task waits in Klats as usual, and the button says **Run on “NAS”**. If you press **Stop** or the connection is lost, the step stops on the device too. Windows computers are not supported as other devices yet.
@@ -80,7 +80,7 @@ Then ask: "Through Klats check the disks on the NAS". The task waits in Klats as
 - Hidden characters in the code are made visible
 - Passwords from task fields and password prompts are masked in the output and not written to disk
 - Klats connects only to the devices you added and checks their keys. Claude does not see their addresses
-- No telemetry. Klats itself connects to nothing except your devices. Your commands may, and Claude receives their output
+- No telemetry. Klats itself connects only to your devices and, once a day, to GitHub to ask for a new version. The check can be switched off, an update starts only when you press the button, and its Ed25519 signature is verified first. Your commands may, and Claude receives their output
 
 The list of dangerous commands is a hint, not protection: read the code. More in [SECURITY.md](SECURITY.md).
 

@@ -1,5 +1,18 @@
 # Changes
 
+## 0.8.0
+
+- Claude sees errors and results it has not read yet the next time it uses Klats
+- The Hand over to Claude button copies the result and opens the Claude window
+- The list width and the height of code and output can be changed with the mouse
+- Klats finds new versions by itself and checks their signature
+- Tasks in the queue have a color: new is white, done is green, partly done is orange, failed is red
+- In a narrow window the queue turns into small tiles
+- Steps in a shared console no longer lose variables when only some of them use the old `PULT_` names, and Klats says when a console had to start anew
+- The Find devices button shows routers, NAS and computers on the network, and ESP, STM, Arduino boards and phones on a cable. Claude sees their ports
+- Routers with OpenWrt accept the Klats key: it goes where Dropbear looks for it
+- The old Pult window no longer comes back while Claude Desktop still runs its old connection
+
 ## 0.7.0
 
 - Other devices: add a Linux computer, NAS, Mac or Android phone with Termux, and Claude can suggest commands for it. The button says where the task runs

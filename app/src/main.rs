@@ -4,6 +4,7 @@ mod cli;
 #[cfg(unix)]
 mod lin;
 mod ui;
+mod update;
 #[cfg(windows)]
 mod win;
 use klats_core::{lang::{self, tf, tr}, store::{config_dir, Settings}};
@@ -15,6 +16,8 @@ fn main() {
     if args.first().is_some_and(|a| a == "--mcp-one") { klats_core::mcp::one(); return; }
     #[cfg(unix)]
     if let [a, b] = args.as_slice() { if a == "--guard" { if let Ok(p) = b.parse() { klats_core::run::guard_main(p); } return; } }
+    // Старий міст Пульта хотів відкрити своє вікно, а на його місці вже Клац. Якщо Клац працює, вікно не турбуємо.
+    if klats_core::moved::from_old_bridge() { klats_core::mcp::launch(); return; }
     klats_core::moved::run();
     #[cfg(unix)] lin::drop_old();
     lang::set(&Settings::load().lang);
@@ -36,6 +39,7 @@ fn main() {
     let lock = std::fs::File::create(dir.join("lock"));
     if lock.as_ref().is_ok_and(|f| f.try_lock().is_err()) { let _ = std::fs::write(dir.join("show"), ""); return; }
     for f in ["show", "quit"] { let _ = std::fs::remove_file(dir.join(f)); }
+    std::thread::spawn(klats_core::moved::retire);
     let set = Settings::load();
     // Запуск разом із системою: одразу біля годинника.
     let hidden = has("--tray") && set.tray;

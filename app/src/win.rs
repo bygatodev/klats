@@ -78,6 +78,19 @@ pub fn set_autostart(on: bool) -> Result<(), String> {
     if on { k.set_value("Klats", &format!("\"{}\" --tray", std::env::current_exe().map_err(|e| e.to_string())?.display())).map_err(|e| e.to_string()) } else { let _ = k.delete_value("Klats"); Ok(()) }
 }
 pub fn message(text: &str, ask: bool) -> bool { unsafe { MessageBoxW(None, &wide(text), &wide(tr("Клац")), if ask { MB_YESNO | MB_ICONQUESTION } else { MB_OK | MB_ICONINFORMATION }) == IDYES } }
+/// Виводить наперед вікно Claude Desktop, якщо воно відкрите.
+pub fn claude_front() -> bool {
+    use windows::Win32::System::Threading::*;
+    unsafe extern "system" fn each(h: HWND, out: LPARAM) -> windows::core::BOOL {
+        let mut pid = 0; GetWindowThreadProcessId(h, Some(&mut pid));
+        if !IsWindowVisible(h).as_bool() || GetWindowTextLengthW(h) == 0 { return true.into(); }
+        let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return true.into() };
+        let (mut b, mut n) = ([0u16; 1024], 1024u32); let ok = QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, windows::core::PWSTR(b.as_mut_ptr()), &mut n).is_ok(); let _ = CloseHandle(p);
+        if ok && String::from_utf16_lossy(&b[..n as usize]).to_lowercase().ends_with("\\claude.exe") { *(out.0 as *mut isize) = h.0 as isize; return false.into(); }
+        true.into()
+    }
+    let mut w = 0isize; unsafe { let _ = EnumWindows(Some(each), LPARAM(&mut w as *mut isize as isize)); if w == 0 { return false; } let h = HWND(w as *mut _); if IsIconic(h).as_bool() { let _ = ShowWindow(h, SW_RESTORE); } SetForegroundWindow(h).as_bool() }
+}
 pub fn explore(p: &str) -> bool { unsafe { ShellExecuteW(None, w!("open"), &wide(p), None, None, SW_SHOWNORMAL).0 as isize > 32 } }
 
 // ---- встановлення
@@ -133,6 +146,7 @@ pub fn uninstall(data: &Path) {
     let mine = installed();
     for p in [Some(start_menu(true)), Some(start_menu(false)), desktop(true), desktop(false)].into_iter().flatten() { let _ = std::fs::remove_file(p); }
     for k in [UNKEY, OWN] { let _ = hkcu().delete_subkey_all(k); }
+    if let Some(o) = klats_core::moved::old_config() { let _ = std::fs::remove_dir_all(o); }
     let _ = std::fs::remove_dir_all(data);
     let e = exe();
     // Файл «lock» зайнятий цим процесом, і себе запущеним не видалити: це за мить зробить командний рядок.

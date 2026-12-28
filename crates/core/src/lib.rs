@@ -1,6 +1,7 @@
 //! Ядро Клаца: формат завдань, запуск команд, результати. Без вікон.
 pub mod backup;
 pub mod bundle;
+pub mod cable;
 pub mod compose;
 pub mod connect;
 pub mod device;
@@ -12,6 +13,7 @@ pub mod mcp;
 pub mod risk;
 pub mod run;
 pub mod screen;
+pub mod seek;
 pub mod session;
 pub mod store;
 pub mod task;

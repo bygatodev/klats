@@ -65,6 +65,8 @@ fn spawn(j: &Job) -> Res<Proc> {
 }
 impl Session {
     pub fn close(&self) { *self.0.lock().unwrap() = None; }
+    /// Консоль жива, і наступний крок із такими значеннями піде саме в ній.
+    pub fn alive(&self, env: &[(String, String)]) -> bool { self.0.lock().unwrap().as_mut().is_some_and(|p| p.env == env && matches!(p.child.try_wait(), Ok(None))) }
     pub fn step(&self, j: &Job, rx: &Receiver<Ctl>, on: Emit) -> End {
         let mut g = self.0.lock().unwrap();
         if g.as_mut().is_some_and(|p| p.env != j.env || !matches!(p.child.try_wait(), Ok(None))) { *g = None; }

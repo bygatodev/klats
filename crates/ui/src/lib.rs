@@ -212,15 +212,27 @@ pub fn chip_at(ui: &Ui, r: Rect, s: &str, col: Color32) -> f32 {
     ui.painter().rect_filled(q, 5.0, SOFT); ui.painter().galley(q.min + vec2(5.0, 1.5), g, col);
     z.x
 }
+/// Межа, яку тягнуть мишкою. Повертає (зміщення від початку руху, відпущено, подвійний клац). up: межа ходить угору й вниз.
+pub fn grip(ui: &Ui, z: Rect, id: Id, up: bool, tip: &str) -> (Option<f32>, bool, bool) {
+    let q = ui.interact(z, id, Sense::click_and_drag());
+    let hot = q.hovered() || q.dragged();
+    if hot { ui.ctx().set_cursor_icon(if up { CursorIcon::ResizeVertical } else { CursorIcon::ResizeHorizontal }); }
+    let o = z.center(); let col = if hot { BLUE } else { EDGE };
+    if up { ui.painter().line_segment([o - vec2(14.0, 0.0), o + vec2(14.0, 0.0)], Stroke::new(2.0_f32, col)); }
+    else if hot { ui.painter().vline(o.x, z.y_range(), Stroke::new(2.0_f32, col)); }
+    let d = if q.dragged() { ui.input(|i| Some(i.pointer.interact_pos()? - i.pointer.press_origin()?)).map(|v| if up { v.y } else { v.x }) } else { None };
+    let r = (d, q.drag_stopped(), q.double_clicked()); if !tip.is_empty() && !q.dragged() { q.on_hover_text(tip); } r
+}
 /// Краї вікна без системної рамки: за них змінюють розмір. Викликати останнім, щоб краї були поверх усього.
 pub fn edges(ui: &Ui) {
     if ui.input(|i| i.viewport().maximized.unwrap_or(false)) { return; }
     use viewport::ResizeDirection as D;
-    let (f, e) = (ui.max_rect(), 5.0);
-    let x = [f.left(), f.left() + e * 2.0, f.right() - e * 2.0, f.right()]; let y = [f.top(), f.top() + e * 2.0, f.bottom() - e * 2.0, f.bottom()];
+    // Угорі край вужчий: там кнопки вікна.
+    let (f, e, t) = (ui.max_rect(), 7.0, 4.0);
+    let x = [f.left(), f.left() + e * 2.0, f.right() - e * 2.0, f.right()]; let y = [f.top(), f.top() + t * 2.0, f.bottom() - e * 2.0, f.bottom()];
     let r = |a, b, c, d| Rect::from_min_max(pos2(a, b), pos2(c, d));
-    for (i, (z, d, c)) in [(r(x[1], y[0], x[2], y[0] + e), D::North, CursorIcon::ResizeVertical), (r(x[1], y[3] - e, x[2], y[3]), D::South, CursorIcon::ResizeVertical), (r(x[0], y[1], x[0] + e, y[2]), D::West, CursorIcon::ResizeHorizontal), (r(x[3] - e, y[1], x[3], y[2]), D::East, CursorIcon::ResizeHorizontal),
-        (r(x[0], y[0], x[1], y[1]), D::NorthWest, CursorIcon::ResizeNwSe), (r(x[2], y[2], x[3], y[3]), D::SouthEast, CursorIcon::ResizeNwSe), (r(x[2], y[0], x[3], y[1]), D::NorthEast, CursorIcon::ResizeNeSw), (r(x[0], y[2], x[1], y[3]), D::SouthWest, CursorIcon::ResizeNeSw)].into_iter().enumerate() {
+    for (i, (z, d, c)) in [(r(x[1], y[0], x[2], y[0] + t), D::North, CursorIcon::ResizeVertical), (r(x[1], y[3] - e, x[2], y[3]), D::South, CursorIcon::ResizeVertical), (r(x[0], y[1], x[0] + e, y[2]), D::West, CursorIcon::ResizeHorizontal), (r(x[3] - e, y[1], x[3], y[2]), D::East, CursorIcon::ResizeHorizontal),
+        (r(x[0], y[0], x[1], y[1]), D::NorthWest, CursorIcon::ResizeNwSe), (r(x[2], y[2], x[3], y[3]), D::SouthEast, CursorIcon::ResizeNwSe), (r(x[3] - e, y[0], x[3], y[1]), D::NorthEast, CursorIcon::ResizeNeSw), (r(x[0], y[2], x[1], y[3]), D::SouthWest, CursorIcon::ResizeNeSw)].into_iter().enumerate() {
         let q = ui.interact(z, ui.id().with(("edge", i)), Sense::drag());
         if q.hovered() { ui.ctx().set_cursor_icon(c); }
         if q.drag_started() { ui.ctx().send_viewport_cmd(ViewportCommand::BeginResize(d)); }

@@ -68,6 +68,7 @@ A plain `.ps1`, `.cmd`, `.bat`, `.sh` or `.py` file in `inbox` also works as a o
 - Split work into steps that can be repeated safely. Put checks first, changes after.
 - Without `session = true` each step is a separate process: variables and `cd` do not carry over. Use `cwd`, or files in `KLATS_FILES`.
 - PowerShell: start with `$ErrorActionPreference = 'Stop'`, otherwise cmdlet errors still end with exit code 0. The exit code is the script's `exit N`, or that of the last external program.
+- PowerShell treats typographic quotes (‘ ’ “ ”) as real quotes, so a word with ’ breaks the script. Write a plain apostrophe inside double quotes, or ʼ (U+02BC).
 - CMD: call `npm`, `yarn` and other batch files with `call`, or the script ends after them. In `for` loops write `%%i`.
 - Asked values arrive as environment variables `KLATS_<ID>`; quote them. Use `secret` for passwords: they are hidden in the output and never written to disk. Never put a password in `code`.
 - The user can answer a program that waits for input, PowerShell `Read-Host` included, but bash hides the text of `read -p`: print the question with `printf` first. End the question with `:` or `?`: Klats then highlights the answer field, which is right under the step's output.

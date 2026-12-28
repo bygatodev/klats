@@ -1,0 +1,16 @@
+[package]
+name = "klats-key"
+version = "1.0.0"
+edition = "2021"
+authors = ["gato"]
+license = "Apache-2.0"
+description = "Ключ оновлень klats: створити й підписати випуск"
+[workspace]
+[dependencies]
+ed25519-compact = { version = "2", default-features = false, features = ["std"] }
+ring = "0.17"
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

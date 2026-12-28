@@ -138,7 +138,13 @@ fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
     // Без вікна: klats-setup.exe --silent [--fresh --desktop]
     if a.first().is_some_and(|x| x == "--silent") { let r = install(&default_dir(), &a[1..].iter().map(String::as_str).collect::<Vec<_>>()); std::process::exit(r.is_err() as i32); }
+    // Оновлення з самого Клаца: без вікна. Якщо не вийшло, вікно покаже чому.
+    let mut step = Step::Choose;
+    if a.first().is_some_and(|x| x == "--update") {
+        let dir = default_dir();
+        match install(&dir, &[]) { Ok(()) => { let _ = Command::new(dir.join(FILE)).current_dir(&dir).spawn(); return; } Err(e) => step = Step::Failed(e) }
+    }
     let icon = egui::IconData { rgba: include_bytes!("../../../assets/icon64.rgba").to_vec(), width: 64, height: 64 };
     let opt = eframe::NativeOptions { viewport: egui::ViewportBuilder::default().with_title(tr("Встановлення Клаца")).with_inner_size(SIZE).with_resizable(false).with_maximize_button(false).with_decorations(false).with_icon(icon), centered: true, renderer: eframe::Renderer::Glow, ..Default::default() };
-    let _ = eframe::run_native("klats-setup", opt, Box::new(|cc| { setup(&cc.egui_ctx); Ok(Box::new(Setup { step: Step::Choose, update: installed().is_some() || old(), dir: default_dir(), desk: true, picked: None })) }));
+    let _ = eframe::run_native("klats-setup", opt, Box::new(|cc| { setup(&cc.egui_ctx); Ok(Box::new(Setup { step, update: installed().is_some() || old(), dir: default_dir(), desk: true, picked: None })) }));
 }

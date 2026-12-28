@@ -25,7 +25,7 @@ fn put(dir: &Path, exe: Option<&str>) -> Res<bool> {
     let had = m.get("mcpServers").and_then(|s| s.get("klats")).cloned();
     let want = exe.map(|e| json!({ "command": e, "args": ["--mcp"] }));
     // Запис під старою назвою програми.
-    let stale = m.get("mcpServers").and_then(|s| s.get("pult")).is_some_and(|v| v["args"][0] == "--mcp");
+    let stale = stale(&m);
     if had == want && !stale { return Ok(false); }
     let s = m.entry("mcpServers").or_insert_with(|| json!({})).as_object_mut().ok_or(format!("Незвичний вміст mcpServers, я його не змінював: {}", p.display()))?;
     if stale { s.shift_remove("pult"); }
@@ -42,16 +42,27 @@ fn bridge() -> Res<PathBuf> {
     std::fs::create_dir_all(&d).map_err(|e| e.to_string())?;
     for e in std::fs::read_dir(&d).into_iter().flatten().flatten() { if e.path().extension().is_some_and(|x| x == "old") { let _ = std::fs::remove_file(e.path()); } }
     let b = std::fs::read(&me).map_err(|e| e.to_string())?;
-    if std::fs::read(&p).ok().as_ref() == Some(&b) { return Ok(p); }
-    // Запущений файл не можна перезаписати, але можна перейменувати.
-    if p.exists() { std::fs::rename(&p, d.join(format!("{}.old", crate::random()?))).map_err(|e| format!("Не вдалося оновити зв'язок із Claude: {e}"))?; }
-    write(&p, &b)?; Ok(p)
+    swap(&p, &b)?; Ok(p)
 }
+/// Ставить новий вміст на місце програми, яка може бути запущена: такий файл не можна перезаписати, але можна перейменувати.
+pub fn swap(p: &Path, b: &[u8]) -> Res<()> {
+    if std::fs::read(p).ok().as_deref() == Some(b) { return Ok(()); }
+    if p.exists() { std::fs::rename(p, p.with_file_name(format!("{}.old", crate::random()?))).map_err(|e| format!("Не вдалося оновити зв'язок із Claude: {e}"))?; }
+    write(p, b)
+}
+/// Прибирає запис старої програми, навіть коли Клац до Claude не підключено.
+pub fn forget_old() -> Res<()> {
+    for d in places() { let p = d.join(FILE); let mut m = load(&p)?; if !stale(&m) { continue; } if let Some(s) = m.get_mut("mcpServers").and_then(|s| s.as_object_mut()) { s.shift_remove("pult"); } let copy = d.join(format!("{FILE}.klats-backup")); std::fs::copy(&p, copy).map_err(|e| e.to_string())?; write(&p, serde_json::to_string_pretty(&m).map_err(|e| e.to_string())?.as_bytes())?; }
+    Ok(())
+}
+fn stale(m: &Map<String, Value>) -> bool { m.get("mcpServers").and_then(|s| s.get("pult")).is_some_and(|v| v["args"][0] == "--mcp") }
 /// Claude запускав міст як розширення: запис у файлі налаштувань уже зайвий, інструменти були б подвоєні.
 pub fn ext() -> bool { config_dir().join("claude-ext").is_file() }
 /// Розширення для відкритого Claude Desktop, якщо система знає, чим його відкрити.
 pub fn bundle() -> Res<Option<PathBuf>> { if places().is_empty() || !crate::bundle::opens() { return Ok(None); } crate::bundle::make(&bridge()?.display().to_string()).map(Some) }
 fn drop_entry() -> Res<()> { let mut r = Ok(()); for d in places() { if d.join(FILE).is_file() { if let Err(e) = put(&d, None) { r = Err(e); } } } r }
+/// Клац має в Claude власне підключення.
+pub fn linked() -> bool { ext() || places().iter().any(|d| load(&d.join(FILE)).is_ok_and(|m| m.get("mcpServers").and_then(|s| s.get("klats")).is_some())) }
 /// Після оновлення Клаца: свіжий міст і лише один спосіб зв'язку.
 pub fn keep() -> Res<()> { if ext() { bridge()?; drop_entry() } else { on().map(|_| ()) } }
 /// true: щось записано, Claude Desktop треба перезапустити.

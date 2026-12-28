@@ -62,7 +62,7 @@ mod tests {
             for m in lit.find_iter(&s) {
                 let t = m.as_str(); if !cy(t) || t.chars().filter(|c| c.is_alphabetic()).count() < 2 { continue; }
                 let t = hole.replace_all(&t[1..t.len() - 1], "{}").replace("\\n", "\n").replace("\\\"", "\"");
-                if table().contains_key(t.as_str()) || ["так", "ні", "Клац.lnk", "Пульт.lnk"].contains(&t.as_str()) { continue; }
+                if table().contains_key(t.as_str()) || ["так", "ні", "Клац.lnk", "Пульт.lnk"].contains(&t.as_str()) || crate::cable::GENERIC.concat().contains(&t.as_str()) { continue; }
                 bad.push(format!("{n}: {t}"));
             }
         }

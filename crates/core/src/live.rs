@@ -93,10 +93,15 @@ impl Live {
         let mut env: Vec<(String, String)> = self.task.asks.iter().zip(&self.values).map(|(a, v)| (a.var(), v.clone())).collect();
         env.push(("KLATS_FILES".into(), files.display().to_string()));
         // Завдання, збережені ще під старою назвою програми.
-        if self.runs[i].code.contains("PULT_") { let old: Vec<_> = env.iter().filter_map(|(k, v)| Some((format!("PULT_{}", k.strip_prefix("KLATS_")?), v.clone()))).collect(); env.extend(old); }
+        // У спільній консолі набір змінних має бути однаковий для всіх кроків: інший набір означав би нову консоль без уже створених змінних.
+        if self.task.session || self.runs[i].code.contains("PULT_") { let old: Vec<_> = env.iter().filter_map(|(k, v)| Some((format!("PULT_{}", k.strip_prefix("KLATS_")?), v.clone()))).collect(); env.extend(old); }
         let secrets = self.task.asks.iter().zip(&self.values).filter(|(a, _)| a.kind == Kind::Secret).map(|(_, v)| v.clone()).collect();
         let sh = Arc::new(Mutex::new(Shared { screen: Screen::new(secrets), end: None }));
         let session = (self.task.session && crate::session::fits(s.shell) && !s.terminal).then(|| { if let Some(x) = self.sessions.iter().find(|x| x.0 == s.shell) { x.1.clone() } else { let x = crate::session::Session::default(); self.sessions.push((s.shell, x.clone())); x } });
+        // Консоль почнеться заново (Клац закривали, крок зупинили, змінили поле), а попередні кроки щось у ній лишили: кажемо про це одразу.
+        if session.as_ref().is_some_and(|x| !x.alive(&env)) && self.runs[..i].iter().zip(&self.task.steps).any(|(r, p)| r.st == St::Ok && p.shell == s.shell && !p.terminal) {
+            sh.lock().unwrap().screen.add(&tf("[це нова консоль: змінних із попередніх кроків у ній немає; якщо вони потрібні, виконайте все з кроку 1]\n", &[]));
+        }
         let copy = Arc::new(Mutex::new(None));
         let before: Option<run::Before> = if s.backup.is_empty() { None } else { let (b, d, c) = (s.backup.clone(), self.store.copies(&self.task.id), copy.clone()); Some(Box::new(move || { let (d, n) = crate::backup::make(&b, &d)?; *c.lock().unwrap() = Some(d); Ok(tf("[копію зроблено, файлів: {}]\n", &[&n])) })) };
         let r = &mut self.runs[i];
@@ -187,7 +192,10 @@ impl Live {
         (o, logs)
     }
     pub fn save(&mut self) {
-        self.saved = Instant::now(); self.stamp = now("%Y-%m-%d %H:%M:%S%.6f");
+        self.saved = Instant::now();
+        // Той самий підсумок удруге (завдання пішло в історію) лишається з тим самим часом: інакше прочитане Claude знову ставало б непрочитаним.
+        let same = !self.stamp.is_empty() && !self.running() && std::fs::read_to_string(self.store.result(&self.task.id)).is_ok_and(|o| o == self.report(false));
+        if !same { self.stamp = now("%Y-%m-%d %H:%M:%S%.6f"); }
         let r = (|| -> Res<()> {
             let (text, logs) = self.report_logs(false);
             for (i, t) in logs { write(&self.store.root.join("results").join(format!("{}.{}.log", self.task.id, i + 1)), t.as_bytes())?; }
@@ -220,6 +228,19 @@ mod tests {
         l.run(1).unwrap(); wait(&mut l); assert!(l.runs[1].st == St::Error && !l.runs[1].text().contains("ні"));
         l.runs[1].st = St::Skipped; l.run_all().unwrap(); wait(&mut l); assert!(l.runs[0].past.iter().all(|p| p.st == St::Ok)); let _ = std::fs::remove_dir_all(d);
     }
+    /// Крок зі старою назвою змінної не має скидати спільну консоль.
+    #[test]
+    fn one_console() {
+        let d = std::env::temp_dir().join(format!("pt-{}", crate::random().unwrap())); let s = Store::open(&d).unwrap();
+        for (sh, a, b) in [("bash", "plan=120", "echo \"$plan ${PULT_FILES##*/}\""), ("pwsh", "$plan = New-Object System.Collections.ArrayList\n[void]$plan.Add(120)", "\"$plan $(Split-Path -Leaf $env:PULT_FILES)\"")] {
+            if run::find(sh).is_none() { continue; }
+            let t = Task::parse("o", "toml", format!("session = true\n[[step]]\nshell='{sh}'\ncode='''\n{a}\n'''\n[[step]]\nshell='{sh}'\ncode='''\n{b}\n'''").as_bytes()).unwrap();
+            let mut l = Live::new(&s, t, Via::Console, Arc::new(|| {}), false); l.run_all().unwrap(); wait(&mut l);
+            assert_eq!(l.runs[1].text().trim(), "120 o", "{sh}");
+            l.close(); l.run(1).unwrap(); wait(&mut l); assert!(l.runs[1].text().contains("нова консоль"), "{sh}: {}", l.runs[1].text());
+        }
+        let _ = std::fs::remove_dir_all(d);
+    }
     #[test]
     fn whole_way() {
         let d = std::env::temp_dir().join(format!("pt-{}", crate::random().unwrap())); let s = Store::open(&d).unwrap();
@@ -232,7 +253,7 @@ mod tests {
         assert!(l.run_all().is_err()); l.values[0] = "таємно".into(); l.run_all().unwrap(); wait(&mut l);
         assert_eq!(l.runs.iter().map(|r| r.st).collect::<Vec<_>>(), [St::Ok, St::Failed, St::Failed, St::New]); assert_eq!(l.status(), "failed");
         l.note = " чому? ".into(); l.ask(); assert_eq!((l.status(), l.note.as_str()), ("question", "")); assert!(!l.seen()); std::fs::write(s.seen("a"), &l.stamp).unwrap(); assert!(l.seen()); l.question.clear();
-        l.note = "дивно".into(); l.save(); assert!(!l.seen());
+        l.note = "дивно".into(); l.save(); assert!(!l.seen()); std::fs::write(s.seen("a"), &l.stamp).unwrap(); l.save(); assert!(l.seen(), "без змін лишається прочитаним");
         let r = std::fs::read_to_string(s.result("a")).unwrap(); assert!(r.contains("один •••••") && !r.contains("таємно") && r.contains("exit code 9") && r.contains("```text\n~~~~") && r.contains("дивно"), "{r}");
         assert!(!std::fs::read_to_string(s.state("a")).unwrap().contains("таємно") && s.files("a").join("f").exists());
         let mut l = Live::new(&s, e.task.clone().unwrap(), Via::Console, w, true); assert_eq!((l.status(), l.note.as_str()), ("failed", "дивно"));

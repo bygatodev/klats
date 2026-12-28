@@ -94,7 +94,10 @@ pub fn public_key() -> Res<String> {
     Ok(s)
 }
 /// Команда, яку людина виконує на самому пристрої, щоб він приймав ключ Клаца.
-pub fn invite() -> Res<String> { let k = public_key()?; Ok(format!("umask 077; mkdir -p ~/.ssh && touch ~/.ssh/authorized_keys && {{ grep -qF '{0}' ~/.ssh/authorized_keys || printf '\\n%s\\n' '{0}' >> ~/.ssh/authorized_keys; }} && echo OK", k)) }
+pub fn invite() -> Res<String> {
+    // OpenWrt для root читає ключі лише з теки Dropbear. Без подвійних лапок: рядок іде ще й через командний рядок Windows.
+    let k = public_key()?; Ok(format!("umask 077; f=~/.ssh/authorized_keys; if [ -f /etc/openwrt_release ] && [ ~ = /root ]; then f=/etc/dropbear/authorized_keys; fi; mkdir -p ${{f%/*}} && touch $f && {{ grep -qF '{0}' $f || printf '\\n%s\\n' '{0}' >> $f; }} && echo OK", k))
+}
 fn tool(n: &str) -> Res<PathBuf> { find(n).ok_or_else(|| if cfg!(windows) { "Немає програми SSH. Увімкніть «Клієнт OpenSSH» у додаткових компонентах Windows.".into() } else { "Немає програми SSH. Встановіть пакет openssh-client.".to_string() }) }
 /// Коротка команда без вікна: текст у stdin, вивід назад, обмежений час.
 fn talk(c: &mut Command, text: &str, secs: u64) -> Res<(bool, String)> {

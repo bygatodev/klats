@@ -47,9 +47,9 @@ pub fn start(mut job: Job, mut admin: bool, via: Via, before: Option<Before>, se
     tx
 }
 /// Власна тека для скрипта. Для адміністратора в системному Temp, куди звичайні програми не можуть підмінити файл.
-pub(crate) struct Temp(pub(crate) PathBuf);
+pub struct Temp(pub PathBuf);
 impl Temp {
-    pub(crate) fn new() -> Res<Self> {
+    pub fn new() -> Res<Self> {
         let base = if cfg!(windows) && crate::elevate::elevated() { PathBuf::from(std::env::var_os("SystemRoot").unwrap_or("C:\\Windows".into())).join("Temp") } else if cfg!(unix) && crate::elevate::elevated() { "/tmp".into() } else { std::env::temp_dir() };
         let d = base.join(format!("klats-{}", crate::random()?));
         #[allow(unused_mut)]
