@@ -126,6 +126,9 @@ pub fn explain(o: &str) -> Option<&'static str> {
     let l = o.to_lowercase(); let has = |v: &[&str]| v.iter().any(|x| l.contains(x));
     Some(if has(&["device unauthorized", "device still authorizing"]) { "Телефон не дозволив доступ. Розблокуйте його й підтвердьте налагодження USB." }
         else if l.contains("device '") && l.contains("not found") || has(&["no devices/emulators", "device offline"]) { "Телефона немає на кабелі. Під'єднайте його й перевірте налагодження USB." }
+        else if has(&["incorrect password", "no password was provided", "sorry, try again", "a password is required"]) { "Пароль sudo не підійшов. Введіть пароль користувача пристрою." }
+        else if has(&["is not in the sudoers", "not allowed to execute", "may not run sudo"]) { "Цьому користувачу пристрою не дозволено sudo." }
+        else if has(&["sudo: not found", "sudo: command not found", "sudo: inaccessible"]) { "На пристрої немає sudo. Додайте його як користувач root або приберіть права адміністратора з кроку." }
         else if has(&["identification has changed", "host key verification failed", "no matching host key"]) { CHANGED }
         else if has(&["permission denied", "too many authentication"]) { "Пристрій не прийняв ключ Клаца." }
         else if has(&["connection refused"]) { "Пристрій на місці, але SSH на ньому вимкнено або порт інший." }
@@ -183,6 +186,31 @@ pub fn unlock(d: &Device) -> Res<()> {
 }
 /// Для Claude: лише назви та системи, без адрес.
 pub fn list() -> serde_json::Value { load().unwrap_or_default().iter().map(|d| serde_json::json!({ "name": d.name, "system": d.system, "shell": d.sh() })).collect::<Vec<_>>().into() }
+
+/// Команда від імені root. Першим рядком каналу йде пароль: якщо sudo його не питає, рядок викидаємо, щоб він не став командою.
+/// -k: без згадок про попередній вхід, інакше не знати, чи sudo забере цей рядок.
+pub(crate) fn lift(cmd: &str) -> String {
+    format!("sh -c {}", crate::run::quote(&format!("if [ \"$(id -u)\" = 0 ]; then IFS= read -r _k; exec {cmd}; elif sudo -k -n true 2>/dev/null; then IFS= read -r _k; exec sudo -n {cmd}; else exec sudo -k -S -p '' {cmd}; fi")))
+}
+/// Чи питатиме пристрій пароль sudo: root і Windows його не мають.
+impl Device { pub fn asks_sudo(&self) -> bool { self.via != "adb" && self.sh() != "powershell" && self.user != "root" } }
+/// Вхід паролем просто з вікна Клаца: пароль живе лише в пам'яті, SSH забирає його через помічника.
+pub fn login(d: &Device, pass: &str) -> Res<()> {
+    d.check()?; let cmd = invite(d)?; let cmd = if d.sh() == "powershell" { crate::far::encoded(&cmd) } else { format!("sh -c {}", crate::run::quote(&cmd)) }; let t = Temp::new()?;
+    std::fs::write(t.0.join("known"), format!("{} {}\n", d.id, d.key)).map_err(|e| e.to_string())?;
+    let mut a = d.args(&t.0, true, "yes"); if let Some(x) = a.iter_mut().find(|x| *x == "-t") { *x = "-T".into(); }
+    a.extend(["-o".into(), "PreferredAuthentications=password,keyboard-interactive".into(), "-o".into(), "NumberOfPasswordPrompts=1".into(), "--".into(), d.host.clone(), cmd]);
+    let me = std::env::current_exe().map_err(|e| e.to_string())?;
+    // У перевірках помічником є окремий файл, а не сама програма перевірки.
+    #[cfg(debug_assertions)] let me = std::env::var_os("KLATS_TEST_SAY").map_or(me, PathBuf::from);
+    let mut c = Command::new(tool("ssh")?);
+    c.args(a).env("SSH_ASKPASS", me).env("SSH_ASKPASS_REQUIRE", "force").env("KLATS_SAY", pass); if std::env::var_os("DISPLAY").is_none() { c.env("DISPLAY", "klats"); }
+    let (ok, o) = talk(&mut c, "", 40)?;
+    if ok && o.contains("OK") { return Ok(()); }
+    Err(if o.to_lowercase().contains("permission denied") { "Пристрій не прийняв пароль. Перевірте користувача й пароль або введіть його в окремому вікні.".into() } else { explain(&o).map_or_else(|| said(&o), String::from) })
+}
+/// Помічник SSH: друкує пароль, який Клац передав саме цьому процесу.
+pub fn askpass() -> bool { match std::env::var("KLATS_SAY") { Ok(p) => { use std::io::Write; let _ = std::io::stdout().write_all(format!("{p}\n").as_bytes()); true } Err(_) => false } }
 
 /// Обгортка для коду на пристрої. Команди йдуть у власній групі процесів, а канал лишається відкритим:
 /// щойно зв'язок зникне або людина натисне «Зупинити», пристрій сам зупинить роботу.

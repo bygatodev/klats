@@ -1,6 +1,6 @@
 //! Вікно: зліва черга, справа завдання з кодом, кнопками й живим виводом.
 use egui::*;
-use klats_core::{compose, cable::{self, Gadget}, seek::{self, Hit}, device::{self, Device, Found}, far::{self, Phone}, lang::{self, msg, tf, tr}, live::{Live, St, Wake}, run::Via, store::{config_dir, now, Cache, CODE_H, OUT_H, SIDE, Entry, Place, Settings, Store}, task::{Ask, Kind, Shell, Step, Task}, want::Want};
+use klats_core::{compose, cable::{self, Gadget}, seek::{self, Hit}, device::{self, Device, Found}, far::{self, Phone}, ready, remind::{self, Every, Remind}, shot::{self, Image}, lang::{self, msg, tf, tr}, live::{Live, St, Wake}, run::Via, store::{config_dir, now, Cache, CODE_H, OUT_H, SIDE, Entry, Place, Settings, Store}, task::{Ask, Kind, Shell, Step, Task}, want::Want};
 use klats_ui::*;
 use crate::update;
 use std::collections::{HashMap, HashSet};
@@ -77,11 +77,14 @@ fn drive(all: Arc<Mutex<Vec<Weak<Mutex<Live>>>>>, ctx: Context) {
     });
 }
 #[derive(PartialEq)]
-enum View { Task, Compose, Settings, Devices }
+enum View { Task, Compose, Settings, Devices, Show }
+/// Вікно, яке людина показує Claude. Знімок видно тут до надсилання.
+#[derive(Default)]
+struct Cam { to: Option<(Spot, Option<usize>)>, #[cfg(windows)] list: Vec<(isize, String)>, pic: Option<(Image, String, TextureHandle)>, whole: Option<Image>, pull: Option<Pos2>, note: String, busy: bool }
 /// Пристрій, який додають або змінюють.
 struct Form { d: Device, port: String, busy: bool, bad: Option<String>, /// Пристрій озвався й показав ключ: людина бачить відбиток.
-    seen: bool, locked: bool, ready: bool, back: bool }
-enum Heard { Cable(Vec<Gadget>), Phones(Option<Vec<Phone>>), Hit(Hit), Sought(f32), Probe(String, Result<Found, String>), Closed(String, Result<(), String>) }
+    seen: bool, locked: bool, ready: bool, back: bool, pass: String }
+enum Heard { Pic(Result<(Image, String), String>), Cable(Vec<Gadget>), Phones(Option<Vec<Phone>>), Hit(Hit), Sought(f32), Probe(String, Result<Found, String>), Closed(String, Result<(), String>) }
 #[derive(Default)]
 struct Draft { title: String, text: String, shell: Option<Shell>, admin: bool, terminal: bool }
 struct Open { live: Shared, past: HashMap<usize, bool>, back: Option<usize>, input: String, edit: Option<usize>, ask: Option<Option<usize>>, changed: Option<Instant>, at: Option<usize>, fold: HashMap<usize, bool>, was: bool, turn: Option<Instant>, typed: Option<Instant>, asks: bool, news: Vec<bool>, got: (Option<Instant>, bool) }
@@ -93,12 +96,12 @@ pub struct App {
     set: Settings, store: Result<Store, String>, lists: Arc<Mutex<Lists>>, kick: Sender<()>, seen: u64, view: View, tab: usize, sel: Option<Spot>,
     open: HashMap<Spot, Open>, draft: Draft, msg: Option<(bool, String, Instant)>, picked: (Sender<Pick>, Receiver<Pick>), known: Option<Vec<String>>, closing: bool, erase: Option<Spot>, wake: Wake, peek: bool, all: Arc<Mutex<Vec<Weak<Mutex<Live>>>>>, ends: u64, quit: bool, find: String, aim: bool, guide: bool, prefill: HashMap<String, Vec<String>>, auto: bool, unseen: Vec<String>, came: HashMap<String, Instant>, marks: HashSet<String>, wipe: bool, asked: Option<SystemTime>,
     news: Arc<Mutex<update::State>>, asked_news: Option<Instant>, born: Instant,
-    wired: Vec<Gadget>, hits: Vec<Hit>, sought: Option<f32>, phones: Option<Vec<Phone>>, devices: Vec<Device>, form: Option<Form>, told: HashMap<String, (bool, String)>, drop: Option<String>, heard: (Sender<Heard>, Receiver<Heard>),
+    wired: Vec<Gadget>, hits: Vec<Hit>, sought: Option<f32>, cam: Cam, reminds: Vec<Remind>, phones: Option<Vec<Phone>>, devices: Vec<Device>, form: Option<Form>, told: HashMap<String, (bool, String)>, drop: Option<String>, heard: (Sender<Heard>, Receiver<Heard>),
 }
 fn watch(root: PathBuf, lists: Arc<Mutex<Lists>>, ctx: Context) -> Sender<()> {
     let (tx, rx) = channel();
     std::thread::spawn(move || {
-        let st = Store { root }; let mut c: [Cache; 3] = Default::default(); let mut last = vec![]; let mut known: Option<Vec<(String, SystemTime)>> = None; let mut trimmed: Option<Instant> = None;
+        let st = Store { root }; let mut c: [Cache; 3] = Default::default(); let mut last = vec![]; let mut known: Option<Vec<(String, SystemTime)>> = None; let mut trimmed: Option<Instant> = None; let mut ticked: Option<Instant> = None;
         loop {
             if trimmed.is_none_or(|t| t.elapsed().as_secs() > 3600) { trimmed = Some(Instant::now()); st.trim(Settings::load().keep); }
             let v: [Vec<Entry>; 3] = std::array::from_fn(|i| st.scan_with(PLACES[i].0, &mut c[i]));
@@ -115,6 +118,7 @@ fn watch(root: PathBuf, lists: Arc<Mutex<Lists>>, ctx: Context) -> Sender<()> {
                 known = Some(ids);
             }
             if show || quit { reveal(&ctx); }
+            if ticked.is_none_or(|t| t.elapsed().as_secs() >= 20) { ticked = Some(Instant::now()); remind::tick(&st); }
             if k != last || show || quit { let mut l = lists.lock().unwrap(); if k != last || l.n == 0 { l.v = v; l.n += 1; } l.show |= show; l.quit |= quit; drop(l); last = k; ctx.request_repaint(); }
             if let Err(std::sync::mpsc::RecvTimeoutError::Disconnected) = rx.recv_timeout(Duration::from_millis(600)) { return; }
         }
@@ -184,6 +188,7 @@ fn out_box(ui: &mut Ui, mut t: &str, h: f32) -> (f32, f32) {
 }
 fn text(ui: &mut Ui, s: &str, f: FontId, col: Color32) { ui.add(Label::new(RichText::new(s).font(f).color(col)).wrap().selectable(true)); }
 
+fn film_tex(ctx: &Context, i: &Image) -> TextureHandle { let v = i.fit(1400); ctx.load_texture("cam", ColorImage::from_rgba_unmultiplied([v.w, v.h], &v.px), TextureOptions::LINEAR) }
 impl App {
     pub fn new(cc: &eframe::CreationContext, set: Settings) -> Self {
         // Claude Desktop інколи стирає свій файл налаштувань під час оновлення: повертаємо запис.
@@ -201,7 +206,7 @@ impl App {
         let all: Arc<Mutex<Vec<Weak<Mutex<Live>>>>> = Default::default(); drive(all.clone(), ctx.clone());
         #[cfg(windows)] let auto = crate::win::autostart();
         #[cfg(not(windows))] let auto = crate::lin::autostart();
-        let mut a = App { news: Arc::new(Mutex::new(update::State::Idle)), asked_news: None, born: Instant::now(), all, ends: 0, quit: false, find: String::new(), aim: false, guide: false, prefill: HashMap::new(), auto, unseen: vec![], came: HashMap::new(), marks: HashSet::new(), wipe: false, asked: None, wired: vec![], hits: vec![], sought: None, phones: None, devices: vec![], form: None, told: HashMap::new(), drop: None, heard: channel(), kick: watch(set.root.clone(), lists.clone(), cc.egui_ctx.clone()), store, set, lists, seen: 0, view: View::Task, tab: 0, sel: None, open: HashMap::new(), draft: Draft::default(), msg: None, picked: channel(), known: None, closing: false, erase: None, peek: false, wake: Arc::new(move || ctx.request_repaint()) };
+        let mut a = App { news: Arc::new(Mutex::new(update::State::Idle)), asked_news: None, born: Instant::now(), all, ends: 0, quit: false, find: String::new(), aim: false, guide: false, prefill: HashMap::new(), auto, unseen: vec![], came: HashMap::new(), marks: HashSet::new(), wipe: false, asked: None, wired: vec![], hits: vec![], sought: None, cam: Cam::default(), reminds: remind::load(), phones: None, devices: vec![], form: None, told: HashMap::new(), drop: None, heard: channel(), kick: watch(set.root.clone(), lists.clone(), cc.egui_ctx.clone()), store, set, lists, seen: 0, view: View::Task, tab: 0, sel: None, open: HashMap::new(), draft: Draft::default(), msg: None, picked: channel(), known: None, closing: false, erase: None, peek: false, wake: Arc::new(move || ctx.request_repaint()) };
         a.reload();
         let v = env!("CARGO_PKG_VERSION"); if a.set.ver != v { if !a.set.ver.is_empty() { a.say(false, tf("Клац оновлено до версії {}.", &[&v])); } a.set.ver = v.into(); let r = a.set.save(); a.check(r); }
         a
@@ -305,6 +310,7 @@ impl App {
         if icon(ui, k.right(28.0), Icon::Tune, tr("Налаштування"), if matches!(self.view, View::Settings | View::Devices) { GREEN } else { DIM }, true) { self.view = if matches!(self.view, View::Settings | View::Devices) { View::Task } else { View::Settings }; }
         if !narrow && icon(ui, k.right(28.0), Icon::Folder, tr("Відкрити теку обміну"), DIM, true) { explore(&self.set.root); }
         if icon(ui, k.right(28.0), Icon::Plus, tr("Вставити команду з буфера (Ctrl+V)"), DIM, true) { self.paste_clip(); }
+        if icon(ui, k.right(28.0), Icon::Camera, tr("Показати Claude вікно"), if self.view == View::Show { GREEN } else { DIM }, true) { if self.view == View::Show { self.view = View::Task; } else { let to = self.sel.clone().filter(|k| k.0 == 0 && self.view == View::Task && self.open.contains_key(k)).map(|k| (k, None)); self.film(to); } }
         let on = if narrow { self.peek } else { self.set.list };
         if icon(ui, k.left(28.0), Icon::List, if on { tr("Сховати список") } else { tr("Показати список") }, DIM, true) { if narrow { self.peek ^= true; } else { self.set.list ^= true; let r = self.set.save(); self.check(r); } }
         k.left(4.0);
@@ -411,6 +417,70 @@ impl App {
     fn paste_clip(&mut self) { let t = arboard::Clipboard::new().and_then(|mut c| c.get_text()).unwrap_or_default(); self.paste(t); }
     fn paste(&mut self, t: String) { self.draft = Draft { text: t, ..Default::default() }; self.view = View::Compose; self.peek = false; }
 
+    /// Починає показ вікна: to каже, до якого завдання й кроку піде знімок.
+    fn film(&mut self, to: Option<(Spot, Option<usize>)>) { self.cam = Cam { to, ..Default::default() }; #[cfg(windows)] { self.cam.list = crate::grab::windows(); } self.view = View::Show; self.peek = false; }
+    fn take(&mut self, f: impl FnOnce() -> Result<(Image, String), String> + Send + 'static) { self.cam.busy = true; let (tx, wake) = (self.heard.0.clone(), self.wake.clone()); std::thread::spawn(move || { let r = f().and_then(|(i, t)| if i.empty() { Err("Знімок порожній.".into()) } else { Ok((i, t)) }); let _ = tx.send(Heard::Pic(r));
+            // Сховане вікно подій не опрацьовує, тому повертаємо його звідси.
+            #[cfg(windows)] { VISIBLE.store(true, SeqCst); crate::win::show(); }
+            wake(); }); }
+    fn camera(&mut self, ui: &mut Ui) {
+        // Ширину беремо до рядків із кнопками: у вузькому вікні вони її розтягують.
+        let full = ui.available_width();
+        text(ui, tr("Показати Claude вікно"), bold(16.0), TEXT);
+        let name = self.cam.to.as_ref().and_then(|(k, _)| self.open.get(k)).map(|o| o.live.lock().unwrap().task.title.clone());
+        if let Some(n) = &name { ui.horizontal_wrapped(|ui| { text(ui, &tf("До завдання «{}».", &[n]), font(12.5), BLUE); if self.cam.to.as_ref().is_some_and(|t| t.1.is_none()) && btn(ui, tr("Без завдання"), Look::Ghost, true) { self.cam.to = None; } }); }
+        let clip = |s: &mut Self| match crate::grab::clipboard() { Some(i) => { let t = tr("Знімок із буфера обміну").to_string(); s.take(move || Ok((i, t))); } None => s.say(true, tr("У буфері немає знімка. Зробіть його (Win+Shift+S або Print Screen) і натисніть ще раз.")) };
+        if self.cam.pic.is_none() {
+            text(ui, tr("Claude отримає знімок лише після кнопки «Надіслати», а спершу ви побачите його тут."), font(12.5), DIM); ui.add_space(6.0);
+            if self.cam.busy { text(ui, tr("Чекаю на знімок…"), font(13.0), BLUE); return; }
+            #[cfg(windows)] {
+                ui.horizontal_wrapped(|ui| {
+                    if btn(ui, tr("Вибрати область"), Look::Main, true) { crate::win::hide(); VISIBLE.store(false, SeqCst); self.take(|| { std::thread::sleep(Duration::from_millis(450)); crate::grab::area(tr("Обведіть потрібне мишею. Esc скасовує")).and_then(|i| i.map(|i| (i, tr("Частина екрана").to_string())).ok_or_else(String::new)) }); }
+                    if btn(ui, tr("Увесь екран"), Look::Plain, true) { crate::win::hide(); VISIBLE.store(false, SeqCst); self.take(|| { std::thread::sleep(Duration::from_millis(450)); crate::grab::screen().map(|i| (i, tr("Увесь екран").to_string())) }); }
+                    if btn(ui, tr("З буфера обміну"), Look::Plain, true) { clip(self); }
+                    if btn(ui, tr("Оновити список"), Look::Ghost, true) { self.cam.list = crate::grab::windows(); }
+                });
+                ui.add_space(6.0); text(ui, tr("Або натисніть вікно, яке хочете показати:"), font(13.0), TEXT); let w = full;
+                for (h, t) in self.cam.list.clone() { ui.push_id(h, |ui| {
+                    let (r, q) = ui.allocate_exact_size(vec2(w, 30.0), Sense::click()); ui.painter().rect_filled(r, 7.0, if q.hovered() { HOVER } else { PANEL }); if q.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
+                    line(ui, r.shrink2(vec2(10.0, 0.0)), &t, font(13.0), TEXT, Align::Min); if q.clicked() { let t = t.clone(); self.take(move || crate::grab::window(h).map(|i| (i, t))); }
+                }); }
+                if self.cam.list.is_empty() { text(ui, tr("Інших вікон немає. Згорнуті вікна спершу розгорніть."), font(12.5), DIM); }
+            }
+            #[cfg(unix)] ui.horizontal_wrapped(|ui| {
+                if btn(ui, tr("Вибрати вікно"), Look::Main, true) { self.take(|| crate::grab::pick().map(|i| (i, tr("Знімок вікна").to_string()))); }
+                if btn(ui, tr("З буфера обміну"), Look::Plain, true) { clip(self); }
+            });
+            ui.add_space(6.0); if btn(ui, tr("Скасувати"), Look::Ghost, true) { self.view = View::Task; } return;
+        }
+        let Some((i, t, tex)) = &self.cam.pic else { return }; let (i, t) = (i.clone(), t.clone());
+        text(ui, &t, font(13.0), TEXT); text(ui, tr("Перевірте, що на знімку немає паролів та іншого зайвого."), font(12.5), GOLD);
+        let z = tex.size_vec2(); let id = tex.id(); let k = (full / z.x).min((ui.ctx().content_rect().height() - 260.0).max(120.0) / z.y).min(1.0); 
+        let q = ui.add(egui::Image::new((id, z * k)).corner_radius(6.0).sense(Sense::drag())); let r = q.rect; if q.hovered() || q.dragged() { ui.ctx().set_cursor_icon(CursorIcon::Crosshair); }
+        // Обвести можна й на самому знімку: так зайве не потрапить до Claude.
+        if q.drag_started() { self.cam.pull = ui.input(|i| i.pointer.press_origin()); }
+        if let (Some(a), Some(b)) = (self.cam.pull, ui.input(|i| i.pointer.latest_pos())) {
+            let s = Rect::from_two_pos(r.clamp(a), r.clamp(b)); let p = ui.painter_at(r);
+            for d in [Rect::from_min_max(r.min, pos2(r.max.x, s.min.y)), Rect::from_min_max(pos2(r.min.x, s.max.y), r.max), Rect::from_min_max(pos2(r.min.x, s.min.y), pos2(s.min.x, s.max.y)), Rect::from_min_max(pos2(s.max.x, s.min.y), pos2(r.max.x, s.max.y))] { p.rect_filled(d, 0.0, Color32::from_black_alpha(140)); }
+            p.rect_stroke(s, 0.0, Stroke::new(1.5_f32, GREEN), StrokeKind::Inside);
+            if !q.dragged() { self.cam.pull = None; let f = i.w as f32 / r.width(); let g = i.h as f32 / r.height(); let c = i.cut(((s.min.x - r.min.x) * f) as usize, ((s.min.y - r.min.y) * g) as usize, (s.width() * f) as usize, (s.height() * g) as usize);
+                if s.width() >= 6.0 && s.height() >= 6.0 && !c.empty() { let tex = film_tex(ui.ctx(), &c); self.cam.whole.get_or_insert(i); self.cam.pic = Some((c, t, tex)); ui.ctx().request_repaint(); return; } }
+        }
+        if self.cam.whole.is_none() { text(ui, tr("Потрібна лише частина? Обведіть її мишею на знімку."), font(12.5), DIM); }
+        else if btn(ui, tr("Повернути весь знімок"), Look::Ghost, true) { if let Some(i) = self.cam.whole.take() { let tex = film_tex(ui.ctx(), &i); self.cam.pic = Some((i, t, tex)); } return; }
+        ui.add_space(4.0); let w = full; input_as(ui, &mut self.cam.note, "camnote", tr("Що запитати? Можна лишити порожнім"), w, false); ui.add_space(4.0);
+        let (mut send, mut again, mut off) = (false, false, false);
+        ui.horizontal_wrapped(|ui| { send = btn(ui, tr("Надіслати Claude"), Look::Main, true); again = btn(ui, tr("Інший знімок"), Look::Plain, true); off = btn(ui, tr("Скасувати"), Look::Ghost, true); });
+        if again { let to = self.cam.to.take(); self.film(to); } if off { self.cam = Cam::default(); self.view = View::Task; }
+        if !send { return; } let Ok(st) = self.store.clone() else { return }; let cam = std::mem::take(&mut self.cam);
+        let live = cam.to.as_ref().and_then(|(k, s)| Some((self.open.get(k)?.live.clone(), *s)));
+        if let Some((l, step)) = live {
+            let mut l = l.lock().unwrap(); let r = shot::add(&st, &l.task.id, &i); if let Err(e) = r { drop(l); self.say(true, msg(&e)); return; }
+            let note = cam.note.trim().to_string(); let over = l.finished() || l.runs.iter().any(|r| r.st.bad());
+            if let Some(s) = step { if !note.is_empty() { l.note = note; } l.mark(s, St::Ok); } else if over || l.running() { if !note.is_empty() { l.note = note; } l.save(); } else { l.note = if note.is_empty() { tr("Подивись на знімок вікна.").into() } else { note }; l.ask(); }
+        } else { let r = shot::send(&st, &t, &cam.note, &i); if self.check(r).is_none() { return; } }
+        self.view = View::Task; self.say(false, tr("Знімок надіслано. Якщо Claude мовчить, напишіть у чаті: подивись знімок у Клаці."));
+    }
     fn compose(&mut self, ui: &mut Ui) {
         text(ui, tr("Нове завдання"), bold(16.0), TEXT);
         text(ui, tr("Вставте команди або всю відповідь Claude: з тексту буде взято лише блоки коду, кожен стане окремим кроком."), font(13.5), DIM);
@@ -418,13 +488,13 @@ impl App {
         let w = ui.available_width();
         input(ui, &mut self.draft.title, tr("Назва (необов'язково)"), w, false);
         ui.add_space(6.0);
-        code_box(ui, "draft", &mut self.draft.text, 12.5, (ui.available_height() - 170.0).max(80.0), EDGE, self.draft.shell.unwrap_or(Shell::Bash));
+        code_box(ui, "draft", &mut self.draft.text, 12.5, (ui.available_height() - 250.0).max(80.0), EDGE, self.draft.shell.unwrap_or(Shell::Bash));
         ui.add_space(6.0);
         let mut steps = compose::steps(&self.draft.text);
         if let (Some(k), [s]) = (self.draft.shell, steps.as_mut_slice()) { s.shell = k; }
         if let [s] = steps.as_slice() {
             let cur = s.shell;
-            ui.horizontal_wrapped(|ui| for k in Shell::ALL.into_iter().filter(|k| k.here() && !matches!(k, Shell::Ssh | Shell::Manual | Shell::Sh)) { if btn(ui, tr(k.name()), if k == cur { Look::Plain } else { Look::Ghost }, true) { self.draft.shell = Some(k); } });
+            ui.horizontal_wrapped(|ui| for k in Shell::ALL.into_iter().filter(|k| k.here() && !matches!(k, Shell::Ssh | Shell::Manual | Shell::Sh | Shell::Serial | Shell::Shot)) { if btn(ui, tr(k.name()), if k == cur { Look::Plain } else { Look::Ghost }, true) { self.draft.shell = Some(k); } });
         } else if steps.len() > 1 { text(ui, &tf("Кроків: {}. {}", &[&steps.len(), &steps.iter().map(|s| tr(s.shell.name())).collect::<Vec<_>>().join(", ")]), font(13.0), DIM); }
         ui.add_space(4.0);
         for (l, s, v) in [(tr("Від імені адміністратора"), "", &mut self.draft.admin), (tr("В окремому вікні консолі"), "", &mut self.draft.terminal)] { let (r, _) = ui.allocate_exact_size(vec2(w.min(420.0), 32.0), Sense::hover()); switch(ui, r.translate(vec2(8.0, 0.0)), l, s, v); }
@@ -439,6 +509,9 @@ impl App {
             }
             if btn(ui, tr("Скасувати"), Look::Ghost, true) { self.view = View::Task; }
         });
+        ui.add_space(8.0); text(ui, tr("Або готове завдання: такі лише читають стан комп'ютера"), font(12.5), DIM); let mut pick = None;
+        ui.horizontal_wrapped(|ui| for t in ready::list() { if btn(ui, &t.title, Look::Ghost, true) { pick = Some(t); } });
+        if let (Some(t), Ok(st)) = (pick, self.store.clone()) { let r = st.put(Place::Inbox, &now("%m%d-%H%M-ready"), &t); if let Some(f) = self.check(r) { self.sel = Some((0, klats_core::task::id_of(&f))); self.tab = 0; self.view = View::Task; let _ = self.kick.send(()); } }
     }
 
     fn settings(&mut self, ui: &mut Ui) {
@@ -527,13 +600,14 @@ impl App {
     /// Перечитує список пристроїв і оновлює опис для Claude.
     fn reload(&mut self) { let r = device::load(); if let Some(v) = self.check(r) { self.devices = v; } if let Ok(s) = &self.store { let r = s.describe(); self.check(r); } }
     fn probe(&self, d: Device) { let (tx, wake) = (self.heard.0.clone(), self.wake.clone()); std::thread::spawn(move || { let id = d.id.clone(); let _ = tx.send(Heard::Probe(id, device::probe(d))); wake(); }); }
-    fn add_device(&mut self, name: &str, back: bool) { let r = Device::new(); if let Some(d) = self.check(r) { self.form = Some(Form { d: Device { name: name.into(), ..d }, port: String::new(), busy: false, bad: None, seen: false, locked: false, ready: false, back }); self.view = View::Devices; } }
+    fn add_device(&mut self, name: &str, back: bool) { let r = Device::new(); if let Some(d) = self.check(r) { self.form = Some(Form { d: Device { name: name.into(), ..d }, port: String::new(), busy: false, bad: None, seen: false, locked: false, ready: false, back, pass: String::new() }); self.view = View::Devices; } }
     fn keep_device(&mut self, d: Device) {
         let (n, back) = (d.name.clone(), self.form.as_ref().is_some_and(|f| f.back)); let r = device::put(d);
         match r { Ok(()) => { self.form = None; self.reload(); self.say(false, tf("Пристрій «{}» готовий.", &[&n])); if back { self.view = View::Task; } } Err(e) => if let Some(f) = &mut self.form { f.bad = Some(e); f.ready = false; } else { self.say(true, msg(&e)); } }
     }
-    fn hear(&mut self) {
+    fn hear(&mut self, ctx: &Context) {
         while let Ok(h) = self.heard.1.try_recv() { match h {
+            Heard::Pic(r) => { self.cam.busy = false; reveal(ctx); match r { Ok((i, t)) => { let tex = film_tex(ctx, &i); self.cam.pic = Some((i, t, tex)); self.cam.whole = None; self.view = View::Show; } Err(e) if e.is_empty() => {} Err(e) => self.say(true, msg(&e)) } }
             Heard::Cable(v) => self.wired = v,
             Heard::Phones(v) => self.phones = v,
             Heard::Sought(p) => self.sought = Some(p),
@@ -565,19 +639,26 @@ impl App {
     fn found(&mut self, ui: &mut Ui) {
         let Some(p) = self.sought else { return }; ui.add_space(6.0); let w = ui.available_width();
         if !self.wired.is_empty() || self.phones.as_ref().is_some_and(|v| !v.is_empty()) {
-            text(ui, tr("Під'єднано кабелем"), font(13.0), DIM);
-            for (i, g) in self.wired.iter().enumerate() { ui.push_id(("wire", i), |ui| Frame::NONE.fill(PANEL).corner_radius(8.0).inner_margin(Margin::symmetric(10, 6)).show(ui, |ui| {
+            text(ui, tr("Під'єднано кабелем"), font(13.0), DIM); let mut listen = None;
+            // Телефон, який бачить adb, стоїть нижче зі своєю назвою: двічі його не показуємо.
+            let seen = self.phones.as_ref().is_some_and(|v| !v.is_empty());
+            for (i, g) in self.wired.iter().enumerate().filter(|(_, g)| !(seen && g.port.is_empty() && g.what.contains("Android"))) { ui.push_id(("wire", i), |ui| Frame::NONE.fill(PANEL).corner_radius(8.0).inner_margin(Margin::symmetric(10, 6)).show(ui, |ui| {
                 ui.set_width(w - 20.0); let (r, _) = ui.allocate_exact_size(vec2(w - 20.0, 34.0), Sense::hover());
                 line(ui, Rect::from_min_size(r.min, vec2(r.width(), 17.0)), &if g.port.is_empty() { tr(g.what).to_string() } else { format!("{}: {}", g.port, tr(g.what)) }, bold(13.0), TEXT, Align::Min);
-                line(ui, Rect::from_min_size(r.min + vec2(0.0, 17.0), vec2(r.width(), 17.0)), &format!("{}  {}", g.name, g.id), font(12.0), DIM, Align::Min);
+                line(ui, Rect::from_min_size(r.min + vec2(0.0, 17.0), vec2(r.width() - if g.port.is_empty() { 0.0 } else { 100.0 }, 17.0)), &format!("{}  {}", g.name, g.id), font(12.0), DIM, Align::Min);
+                if !g.port.is_empty() { let b = Rect::from_min_size(pos2(r.right() - 92.0, r.top() + 3.0), vec2(92.0, 28.0)); if button_z(ui, b, tr("Слухати"), Look::Plain, true, 13.0) { listen = Some(g.port.clone()); } }
             })); }
+            if let (Some(p), Ok(st)) = (listen, self.store.clone()) {
+                let t = Task { title: tf("Порт {}", &[&p]), about: tr("Показує, що пише пристрій. Відповідь можна набрати під виводом.").into(), asks: vec![Ask { id: "baud".into(), label: tr("Швидкість").into(), kind: Kind::Choice, default: "115200".into(), options: ["9600", "57600", "115200", "460800", "921600"].map(String::from).to_vec(), optional: false }], steps: vec![Step { title: tf("Порт {}", &[&p]), shell: Shell::Serial, host: p, ..Default::default() }], ..Default::default() };
+                let r = st.put(Place::Inbox, &now("%m%d-%H%M-port"), &t); if let Some(f) = self.check(r) { self.sel = Some((0, klats_core::task::id_of(&f))); self.tab = 0; self.view = View::Task; let _ = self.kick.send(()); }
+            }
             let mut pick = None;
             if let Some(v) = &self.phones { for p in v { ui.push_id(("phone", &p.serial), |ui| Frame::NONE.fill(PANEL).corner_radius(8.0).inner_margin(Margin::symmetric(10, 6)).show(ui, |ui| { ui.set_width(w - 20.0); ui.horizontal(|ui| {
                 let known = self.devices.iter().find(|d| d.via == "adb" && d.host == p.serial);
-                let (r, _) = ui.allocate_exact_size(vec2((ui.available_width() - 96.0).max(80.0), 34.0), Sense::hover());
+                let (z, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover()); let r = z.with_max_x(z.right() - 100.0); let add = Rect::from_min_size(pos2(z.right() - 92.0, z.top() + 3.0), vec2(92.0, 28.0));
                 line(ui, Rect::from_min_size(r.min, vec2(r.width(), 17.0)), &p.model, bold(13.0), TEXT, Align::Min);
                 line(ui, Rect::from_min_size(r.min + vec2(0.0, 17.0), vec2(r.width(), 17.0)), &known.map_or_else(|| if p.ready { tr("Телефон готовий, Termux не потрібен").to_string() } else { tr("Дозвольте налагодження USB на екрані телефона й пошукайте ще раз").into() }, |d| tf("Уже у списку: {}", &[&d.name])), font(12.0), if p.ready { DIM } else { GOLD }, Align::Min);
-                if p.ready && known.is_none() && btn(ui, tr("Додати"), Look::Plain, true) { pick = Some(p.clone()); }
+                if p.ready && known.is_none() && button_z(ui, add, tr("Додати"), Look::Plain, true, 13.0) { pick = Some(p.clone()); }
             }); })); } } else if self.wired.iter().any(|g| g.what.contains("Android")) { text(ui, tr("Щоб виконувати команди на телефоні по кабелю, поставте adb. Windows: winget install Google.PlatformTools. Linux: sudo apt install adb. На телефоні ввімкніть налагодження USB."), font(12.5), DIM); }
             if let Some(p) = pick { let r = Device::new(); if let Some(d) = self.check(r) { let mut name: String = p.model.chars().take(20).collect(); if self.devices.iter().any(|x| x.name.to_lowercase() == name.to_lowercase()) { name += &format!(" {}", self.devices.len() + 1); } self.say(false, tr("Перевіряю…")); self.probe(Device { name, host: p.serial, user: "shell".into(), via: "adb".into(), ..d }); } }
             if self.wired.iter().any(|g| !g.port.is_empty() || !g.what.contains("Android")) { text(ui, tr("Плати додавати не треба: Claude бачить цей список і може пропонувати команди, наприклад прошити плату."), font(12.5), DIM); } ui.add_space(6.0);
@@ -586,10 +667,10 @@ impl App {
         let mut pick = None;
         for h in &self.hits { ui.push_id((&h.host, h.port), |ui| Frame::NONE.fill(PANEL).corner_radius(8.0).inner_margin(Margin::symmetric(10, 6)).show(ui, |ui| { ui.set_width(w - 20.0); ui.horizontal(|ui| {
             let known = self.devices.iter().find(|d| d.host == h.host && (if d.port == 0 { 22 } else { d.port }) == h.port);
-            let (r, _) = ui.allocate_exact_size(vec2((ui.available_width() - 96.0).max(80.0), 34.0), Sense::hover());
+            let (z, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover()); let r = z.with_max_x(z.right() - 100.0); let add = Rect::from_min_size(pos2(z.right() - 92.0, z.top() + 3.0), vec2(92.0, 28.0));
             line(ui, Rect::from_min_size(r.min, vec2(r.width(), 17.0)), &if h.port == 22 { h.host.clone() } else { tf("{}, порт {}", &[&h.host, &h.port]) }, bold(13.0), TEXT, Align::Min);
             line(ui, Rect::from_min_size(r.min + vec2(0.0, 17.0), vec2(r.width(), 17.0)), &known.map_or_else(|| tr(h.what).to_string(), |d| tf("Уже у списку: {}", &[&d.name])), font(12.0), DIM, Align::Min);
-            if known.is_none() && btn(ui, tr("Додати"), Look::Plain, true) { pick = Some(h.clone()); }
+            if known.is_none() && button_z(ui, add, tr("Додати"), Look::Plain, true, 13.0) { pick = Some(h.clone()); }
         }); })); }
         if let Some(h) = pick { self.add_device("", false); if let Some(f) = &mut self.form { f.d.host = h.host; f.d.user = h.user.into(); if h.port != 22 { f.port = h.port.to_string(); } } }
     }
@@ -608,7 +689,7 @@ impl App {
                 ui.horizontal(|ui| { if btn(ui, tr("Не прибирати"), Look::Plain, true) { self.drop = None; } if btn(ui, tr("Так, прибрати"), Look::Bad, true) { self.drop = None; let r = device::remove(&d.id); self.check(r); self.told.remove(&d.id); self.reload(); } });
             } else { ui.horizontal_wrapped(|ui| {
                 if btn(ui, tr("Перевірити"), Look::Plain, !busy) { self.told.insert(d.id.clone(), (false, String::new())); self.probe(d.clone()); }
-                if btn(ui, tr("Змінити"), Look::Ghost, !busy) { self.told.remove(&d.id); self.form = Some(Form { port: if d.port == 0 { String::new() } else { d.port.to_string() }, d: d.clone(), busy: false, bad: None, seen: !d.key.is_empty(), locked: false, ready: false, back: false }); }
+                if btn(ui, tr("Змінити"), Look::Ghost, !busy) { self.told.remove(&d.id); self.form = Some(Form { port: if d.port == 0 { String::new() } else { d.port.to_string() }, d: d.clone(), busy: false, bad: None, seen: !d.key.is_empty(), locked: false, ready: false, back: false, pass: String::new() }); }
                 if btn(ui, tr("Прибрати"), Look::Ghost, !busy) { self.drop = Some(d.id.clone()); }
             }); }
         })); }
@@ -619,7 +700,7 @@ impl App {
     fn form(&mut self, ui: &mut Ui) {
         let Some(mut f) = self.form.take() else { return }; let known = self.devices.iter().any(|d| d.id == f.d.id);
         text(ui, if known { tr("Змінити пристрій") } else { tr("Новий пристрій") }, bold(16.0), TEXT); ui.add_space(4.0);
-        let w = ui.available_width().min(520.0); let (mut close, mut go, mut save, mut touched) = (false, false, false, false);
+        let w = ui.available_width().min(520.0); let (mut close, mut go, mut save, mut touched, mut enter) = (false, false, false, false, false);
         ui.add_enabled_ui(!f.busy, |ui| for (i, (l, h)) in [(tr("Назва"), tr("Наприклад, NAS")), (tr("Адреса"), tr("Наприклад, 192.168.1.20")), (tr("Користувач"), tr("Ім'я для входу на пристрій")), (tr("Порт"), "22")].into_iter().enumerate().take(if f.d.via == "adb" { 1 } else { 4 }) { ui.horizontal(|ui| {
             let (r, _) = ui.allocate_exact_size(vec2(110.0, 28.0), Sense::hover()); line(ui, r, l, font(13.0), DIM, Align::Min);
             let v = match i { 0 => &mut f.d.name, 1 => &mut f.d.host, 2 => &mut f.d.user, _ => &mut f.port };
@@ -633,17 +714,18 @@ impl App {
         if touched { f.locked = false; f.ready = false; f.bad = None; if !known { f.d.key.clear(); f.seen = false; } }
         if !f.seen { text(ui, tr("На пристрої має працювати SSH. Linux: sudo apt install openssh-server. NAS: увімкніть SSH у налаштуваннях. Android: під'єднайте кабелем і натисніть «Знайти пристрої», або в Termux виконайте pkg install openssh, потім sshd; порт 8022. Windows: виконайте на ньому в PowerShell від імені адміністратора команду з кнопки нижче. Ім'я користувача всюди покаже whoami, у Windows це частина після скісної риски."), font(12.5), DIM); }
         if let Some(b) = &f.bad { text(ui, &msg(b), font(12.5), RED); }
-        if f.busy { text(ui, if f.locked { tr("Введіть пароль пристрою в окремому вікні. Клац його не бачить.") } else { tr("З'єднуюся…") }, font(12.5), BLUE); }
+        if f.busy { text(ui, if f.locked { tr("Дозволяю вхід. Якщо відкрилося окреме вікно, введіть пароль там.") } else { tr("З'єднуюся…") }, font(12.5), BLUE); }
         if (f.locked || f.ready) && !f.busy {
             text(ui, tr("Пристрій озвався. Його відбиток:"), font(13.0), TEXT); text(ui, &device::print(&f.d.key), mono(12.0), LIGHT);
             text(ui, tr("У своїй домашній мережі цього досить. У чужій порівняйте його з відбитком на самому пристрої: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub"), font(12.5), DIM);
         }
-        if f.locked && !f.busy { text(ui, tr("Лишилося дозволити вхід. Введіть пароль пристрою один раз або виконайте на ньому команду, і Клац заходитиме своїм ключем."), font(13.0), TEXT); }
+        if f.locked && !f.busy { text(ui, tr("Лишилося дозволити вхід. Введіть пароль пристрою один раз або виконайте на ньому команду, і Клац заходитиме своїм ключем."), font(13.0), TEXT); let q = input_as(ui, &mut f.pass, "dpass", tr("Пароль пристрою"), w, true); enter = q.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && !f.pass.is_empty(); text(ui, tr("Клац використає його один раз і не збереже."), font(12.0), DIM); }
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
             if f.busy { } else if f.ready { if btn(ui, tr("Це мій пристрій, додати"), Look::Main, true) { save = true; } }
             else if f.locked {
-                if btn(ui, tr("Ввести пароль"), Look::Main, true) { f.busy = true; f.bad = None; let (d, tx, wake) = (f.d.clone(), self.heard.0.clone(), self.wake.clone()); std::thread::spawn(move || { let r = device::unlock(&d); let _ = tx.send(Heard::Closed(d.id, r)); wake(); }); }
+                if btn(ui, tr("Дозволити вхід"), Look::Main, !f.pass.is_empty()) || enter { f.busy = true; f.bad = None; let (d, p, tx, wake) = (f.d.clone(), std::mem::take(&mut f.pass), self.heard.0.clone(), self.wake.clone()); std::thread::spawn(move || { let r = device::login(&d, &p); let _ = tx.send(Heard::Closed(d.id, r)); wake(); }); }
+                if btn(ui, tr("Пароль в окремому вікні"), Look::Ghost, true) { f.busy = true; f.bad = None; let (d, tx, wake) = (f.d.clone(), self.heard.0.clone(), self.wake.clone()); std::thread::spawn(move || { let r = device::unlock(&d); let _ = tx.send(Heard::Closed(d.id, r)); wake(); }); }
                 if btn(ui, tr("Команда для пристрою"), Look::Plain, true) { let r = device::invite(&f.d); if let Some(t) = self.check(r) { ui.ctx().copy_text(t); self.say(false, tr("Команду скопійовано. Виконайте її на пристрої, потім натисніть «Перевірити ще раз».")); } }
                 if btn(ui, tr("Перевірити ще раз"), Look::Ghost, true) { go = true; }
             } else {
@@ -753,11 +835,11 @@ impl App {
         } else if live {
             let fin = l.finished();
             // Далі ручний крок: його кнопки в самому кроці.
-            let hand = l.task.steps.iter().all(|s| s.shell == Shell::Manual) || !fin && (0..n).find(|i| !matches!(l.runs[*i].st, St::Ok | St::Skipped) && !(l.runs[*i].st.bad() && l.task.steps[*i].may_fail)).is_none_or(|i| l.task.steps[i].shell == Shell::Manual);
+            let hand = l.task.steps.iter().all(|s| s.shell.by_hand()) || !fin && (0..n).find(|i| !matches!(l.runs[*i].st, St::Ok | St::Skipped) && !(l.runs[*i].st.bad() && l.task.steps[*i].may_fail)).is_none_or(|i| l.task.steps[i].shell.by_hand());
             let from = (0..n).find(|i| !matches!(l.runs[*i].st, St::Ok | St::Skipped) && !(l.runs[*i].st.bad() && l.task.steps[*i].may_fail)).unwrap_or(0);
             let run = if touched && (fin || n == 1) { tr("Ще раз").to_string() } else if touched { tf(if l.runs[from].st.bad() { "Повторити з кроку {}" } else { "Далі з кроку {}" }, &[&(from + 1)]) } else {
                 // Де саме виконається, видно на самій кнопці.
-                let mut on: Vec<&str> = l.task.steps.iter().filter(|s| s.shell != Shell::Manual).map(|s| s.device.as_str()).collect(); on.dedup();
+                let mut on: Vec<&str> = l.task.steps.iter().filter(|s| !s.shell.by_hand()).map(|s| s.device.as_str()).collect(); on.dedup();
                 match on.as_slice() { [d] if !d.is_empty() => tf("Виконати на «{}»", &[d]), _ if n > 1 => tr("Виконати все").into(), _ => tr("Виконати").into() }
             };
             let (mut go, mut end, mut no) = (false, false, false);
@@ -786,6 +868,16 @@ impl App {
         line(ui, h.0, &l.task.title, bold(16.0), TEXT, Align::Min);
         let mut top = ui.new_child(UiBuilder::new().max_rect(area.0).id_salt("top")); top.spacing_mut().item_spacing.y = 3.0;
         if !l.task.about.is_empty() { text(&mut top, &l.task.about, font(12.5), DIM); }
+        if place == Place::Library {
+            let cur = self.reminds.iter().find(|r| r.id == e.id).cloned(); let id = top.id().with(("at", &e.id)); let mut at: String = top.data(|m| m.get_temp(id)).unwrap_or_else(|| cur.as_ref().map_or("09:00".into(), |r| r.at())); let mut pick: Option<Option<Every>> = None;
+            top.horizontal_wrapped(|ui| {
+                let (r, _) = ui.allocate_exact_size(vec2(84.0, 28.0), Sense::hover()); line(ui, r, tr("Нагадувати"), font(13.0), DIM, Align::Min);
+                for (v, s) in [(None, tr("Ні")), (Some(Every::Day), tr("Щодня")), (Some(Every::Week), tr("Щотижня")), (Some(Every::Month), tr("Щомісяця"))] { if btn(ui, s, if cur.as_ref().map(|r| r.every) == v { Look::Plain } else { Look::Ghost }, true) { pick = Some(v); } }
+                let q = input_as(ui, &mut at, "at", "09:00", 64.0, false); if q.changed() { ui.data_mut(|m| m.insert_temp(id, at.clone())); } if q.lost_focus() && cur.as_ref().is_some_and(|r| r.at() != at) { pick = Some(cur.as_ref().map(|r| r.every)); }
+            });
+            if let Some(v) = pick { let r = remind::set(&e.id, v, &at); self.check(r); self.reminds = remind::load(); }
+            if let Some(t) = self.reminds.iter().find(|r| r.id == e.id).and_then(|r| r.when()) { text(&mut top, &tf("Наступного разу {}. Завдання з'явиться в черзі, а запустите його ви.", &[&t.format("%d.%m, %H:%M")]), font(12.5), DIM); }
+        }
         if l.task.session { text(&mut top, tr("Кроки йдуть в одній консолі: змінні й поточна тека зберігаються."), font(12.5), DIM); }
         if o.changed.is_some() { let v: Vec<String> = o.news.iter().enumerate().filter(|x| *x.1).map(|x| (x.0 + 1).to_string()).collect(); text(&mut top, &if n > 1 && !v.is_empty() && v.len() < n { tf("Claude оновив це завдання. Змінений код у кроках: {}.", &[&v.join(", ")]) } else { tr("Claude оновив це завдання. Перегляньте код ще раз.").into() }, font(12.5), GOLD); }
         // Чи дійшло до Claude. Перші дві секунди мовчимо, щоб напис не блимав.
@@ -806,14 +898,24 @@ impl App {
         }
         area.0.min.y = top.min_rect().bottom().max(area.0.top()) + 5.0;
 
-        let mut keep = false;
+        let mut keep = false; let mut film = None;
         let mut c = ui.new_child(UiBuilder::new().max_rect(area.0).id_salt("steps"));
         ScrollArea::vertical().id_salt(("task", &k)).auto_shrink([false, false]).show(&mut c, |ui| {
             ui.spacing_mut().item_spacing = vec2(6.0, 5.0);
             let card = || Frame::NONE.fill(PANEL).corner_radius(8.0).inner_margin(Margin::symmetric(9, 6));
             if !l.task.asks.is_empty() { card().show(ui, |ui| { ui.set_width(ui.available_width()); for (i, a) in l.task.asks.clone().iter().enumerate() { ui.push_id(("ask", i), |ui| self.asked(ui, k, i, a, &mut l.values[i], live && !busy)); } }); }
+            // Пароль sudo живе в пам'яті, доки завдання відкрите: ні на диск, ні до Claude він не потрапляє.
+            if live && !l.finished() || live && l.runs.iter().any(|r| r.copy.is_some()) { for i in l.locks() { let d = l.keys[i].0.clone(); card().show(ui, |ui| { ui.set_width(ui.available_width()); ui.push_id(("lock", i), |ui| {
+                let a = Ask { id: d.clone(), label: tf("Пароль sudo: {}", &[&d]), kind: Kind::Secret, default: String::new(), options: vec![], optional: true }; self.asked(ui, k, usize::MAX, &a, &mut l.keys[i].1, !busy);
+                text(ui, tr("Пароль користувача на цьому пристрої. Клац його не зберігає, Claude його не бачить."), font(11.5), DIM); }); }); } }
+            for (i, f) in l.task.files.iter().enumerate() { card().show(ui, |ui| { ui.set_width(ui.available_width()); ui.push_id(("file", i), |ui| {
+                let id = ui.id().with("open"); let mut open = ui.data(|m| m.get_temp(id)).unwrap_or(live && f.text.lines().count() <= 12); let (r, q) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
+                if q.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); } if q.on_hover_text(if open { tr("Згорнути") } else { tr("Показати вміст") }).clicked() { open ^= true; ui.data_mut(|m| m.insert_temp(id, open)); }
+                let w = line(ui, r, &f.name, bold(12.5), TEXT, Align::Min); line(ui, r.with_min_x(r.left() + w + 8.0), &tf("файл від Claude, рядків: {}", &[&f.text.lines().count()]), font(12.0), DIM, Align::Min);
+                if open { let shown = klats_core::risk::reveal(&f.text); let mut t: &str = &shown; code_box(ui, "text", &mut t, 12.0, 260.0, SOFT, Shell::Sh); }
+            }); }); }
             for i in 0..n { ui.push_id(i, |ui| {
-                let s = l.task.steps[i].clone(); let hand = s.shell == Shell::Manual; let now = l.runs[i].st; let idle = live && !busy;
+                let s = l.task.steps[i].clone(); let hand = s.shell.by_hand(); let now = l.runs[i].st; let idle = live && !busy;
                 // Код виконаного кроку згорнуто; решта завжди на виду, щоб його прочитали до запуску.
                 let done = matches!(now, St::Ok | St::Skipped);
                 let open = o.fold.get(&i).copied().unwrap_or(!done);
@@ -867,7 +969,7 @@ impl App {
                         if !s.download.is_empty() { text(ui, tr("Забере з пристрою на цей комп'ютер:"), font(12.5), DIM); text(ui, &show(&s.download, tr("тека завдання")), mono(11.5), LIGHT); }
                     }
                     let v = l.risks(i); if !v.is_empty() && !done { text(ui, &tf("Увага: {}", &[&v.iter().map(|x| msg(x)).collect::<Vec<_>>().join("; ")]), font(12.5), GOLD); }
-                    if hand && idle && !done { ui.horizontal(|ui| { if btn(ui, tr("Зроблено"), Look::Main, true) { l.mark(i, St::Ok); } if btn(ui, tr("Пропустити"), Look::Ghost, true) { l.mark(i, St::Skipped); } }); }
+                    if hand && idle && !done { ui.horizontal(|ui| { if s.shell == Shell::Shot { if btn(ui, tr("Зробити знімок"), Look::Main, true) { film = Some(i); } } else if btn(ui, tr("Зроблено"), Look::Main, true) { l.mark(i, St::Ok); } if btn(ui, tr("Пропустити"), Look::Ghost, true) { l.mark(i, St::Skipped); } }); }
                     if !hand && open && !(l.runs[i].code.trim().is_empty() && o.edit != Some(i)) {
                         let run = &mut l.runs[i];
                         let z = if o.edit == Some(i) && idle { code_box(ui, "code", &mut run.code, 12.0, self.set.code_h.max(360.0), BLUE, s.shell) } else { let shown = klats_core::risk::reveal(&run.code); let mut t: &str = &shown; code_box(ui, "code", &mut t, 12.0, self.set.code_h, SOFT, s.shell) };
@@ -897,10 +999,11 @@ impl App {
                             if send || enter { let t = std::mem::take(&mut o.input); if secret { l.runs[i].input_secret(&t); } else { l.runs[i].input(&t); } q.request_focus(); }
                         }
                     }
-                    if l.runs[i].copy.is_some() && !busy {
+                    if l.bringing() == Some(i) { text(ui, tr("Повертаю файли на пристрій…"), font(12.5), BLUE); ui.ctx().request_repaint_after(Duration::from_millis(400)); }
+                    else if l.runs[i].copy.is_some() && !busy {
                         if o.back == Some(i) {
                             text(ui, tr("Повернути файли, якими вони були до кроку? Теперішні версії буде перезаписано."), font(12.5), GOLD);
-                            ui.horizontal(|ui| { if btn(ui, tr("Не повертати"), Look::Plain, true) { o.back = None; } if btn(ui, tr("Так, повернути"), Look::Bad, true) { o.back = None; let r = l.restore(i); if let Some(n) = self.check(r) { self.say(false, tf("Повернуто файлів: {}.", &[&n])); } } });
+                            ui.horizontal(|ui| { if btn(ui, tr("Не повертати"), Look::Plain, true) { o.back = None; } if btn(ui, tr("Так, повернути"), Look::Bad, true) { o.back = None; let r = l.restore(i); match self.check(r) { Some(Some(n)) => self.say(false, tf("Повернуто файлів: {}.", &[&n])), Some(None) => self.say(false, tr("Повертаю файли на пристрій…")), None => {} } } });
                         } else if btn(ui, &{ let n = l.runs[i].copy.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(); if n.len() >= 9 && n.is_ascii() { tf("Повернути файли з копії {}", &[&format!("{}.{} {}:{}", &n[2..4], &n[..2], &n[5..7], &n[7..9])]) } else { tr("Повернути файли з копії").into() } }, Look::Ghost, true) { o.back = Some(i); }
                     }
                     if o.past.get(&i).copied().unwrap_or(false) { for (j, p) in l.runs[i].past.iter().enumerate() { ui.push_id(("past", j), |ui| {
@@ -914,6 +1017,7 @@ impl App {
             if !live && !l.note.is_empty() { card().show(ui, |ui| { ui.set_width(ui.available_width()); text(ui, tr("Ваша нотатка"), font(12.0), DIM); text(ui, &l.note, font(13.0), TEXT); }); }
         });
         if keep { let r = self.set.save(); self.check(r); }
+        if let Some(i) = film { self.film(Some((k.clone(), Some(i)))); }
         if let Some(w) = start {
             // Перший дотик до небезпечного кроку лише питає.
             let risky = match w { Some(i) => !l.risks(i).is_empty(), None => (0..n).any(|i| (l.finished() || !matches!(l.runs[i].st, St::Ok | St::Skipped)) && !l.risks(i).is_empty()) };
@@ -953,7 +1057,7 @@ impl eframe::App for App {
             if o.typed.is_some_and(|t| t.elapsed() > Duration::from_millis(700)) { o.typed = None; o.live.lock().unwrap().save(); }
             if o.typed.is_some() { ctx.request_repaint_after(Duration::from_millis(300)); }
         }
-        self.sync(ctx); self.hear();
+        self.sync(ctx); self.hear(ctx);
         while let Ok(p) = self.picked.1.try_recv() { match p {
             Pick::Ask(k, i, p) => if let Some(o) = self.open.get_mut(&k) { if let Some(v) = o.live.lock().unwrap().values.get_mut(i) { *v = p.display().to_string(); } },
             Pick::Root(d) => {
@@ -999,7 +1103,7 @@ impl eframe::App for App {
             let mut b = ui.new_child(UiBuilder::new().max_rect(body).id_salt("body")); b.set_clip_rect(k.0);
             b.spacing_mut().item_spacing = vec2(6.0, 5.0);
             if let Err(e) = &self.store { text(&mut b, &msg(e), font(14.0), RED); if self.view != View::Settings { self.view = View::Settings; } }
-            match self.view { View::Compose => self.compose(&mut b), View::Devices => { ScrollArea::vertical().id_salt("dev").auto_shrink([false, false]).show(&mut b, |ui| self.devices(ui)); }, View::Settings => { ScrollArea::vertical().id_salt("set").auto_shrink([false, false]).show(&mut b, |ui| self.settings(ui)); }, View::Task if self.tab == 2 && !self.marks.is_empty() => self.bulk(&mut b), View::Task => match self.sel.clone() { Some(s) => self.task(&mut b, s), None => self.empty(&mut b, body) } }
+            match self.view { View::Compose => self.compose(&mut b), View::Show => { ScrollArea::vertical().id_salt("cam").auto_shrink([false, false]).show(&mut b, |ui| self.camera(ui)); }, View::Devices => { ScrollArea::vertical().id_salt("dev").auto_shrink([false, false]).show(&mut b, |ui| self.devices(ui)); }, View::Settings => { ScrollArea::vertical().id_salt("set").auto_shrink([false, false]).show(&mut b, |ui| self.settings(ui)); }, View::Task if self.tab == 2 && !self.marks.is_empty() => self.bulk(&mut b), View::Task => match self.sel.clone() { Some(s) => self.task(&mut b, s), None => self.empty(&mut b, body) } }
             }
             let body = k.0;
             if let Some((bad, s, t)) = &self.msg {

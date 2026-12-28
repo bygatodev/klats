@@ -1,8 +1,12 @@
-uk Комп'ютери з Windows працюють як інші пристрої: кроки виконує PowerShell через SSH
-uk Телефон Android працює просто по кабелю, без Termux
-uk Кроки передають файли на пристрій і назад
-uk Назви плат і телефонів на кабелі показано мовою Клаца
-en Windows computers work as other devices: steps run in PowerShell over SSH
-en An Android phone works over the cable, without Termux
-en Steps copy files to a device and back
-en Boards and phones on a cable are named in the language of Klats
+uk Можна показати Claude вікно або частину екрана: вибрали, побачили знімок, надіслали
+uk Пароль sudo й пароль пристрою вводяться просто в Клаці
+uk Копія файлів перед кроком працює і на пристроях
+uk Клац слухає плати на COM-порту
+uk Збережені завдання нагадують про себе щодня, щотижня або щомісяця
+uk Claude може додати до завдання файли, їхній текст видно до запуску
+en Show Claude a window or a part of the screen: choose it, see the picture, send it
+en The sudo password and the device password are typed in Klats
+en Files are copied before a step on devices too
+en Klats listens to boards on a COM port
+en Saved tasks remind you of themselves every day, week or month
+en Claude can attach files to a task, their text is shown before the run

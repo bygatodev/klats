@@ -1469,6 +1469,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "jpeg-encoder"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b454d911ac55068f53495488d8ccd0646eaa540c033a28ee15b07838afafb01f"
+
+[[package]]
 name = "js-sys"
 version = "0.3.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1487,7 +1493,7 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
 name = "klats"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "arboard",
  "ed25519-compact",
@@ -1497,24 +1503,28 @@ dependencies = [
  "klats-ui",
  "ksni",
  "libc",
+ "png",
  "raw-window-handle",
  "rfd",
  "sha2",
  "windows",
  "winreg",
  "winresource",
+ "zbus 5.19.1",
 ]
 
 [[package]]
 name = "klats-core"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "base64",
  "chrono",
  "dirs",
  "getrandom 0.3.4",
  "if-addrs",
+ "jpeg-encoder",
  "libc",
+ "png",
  "regex-lite",
  "serde",
  "serde_json",
@@ -1526,7 +1536,7 @@ dependencies = [
 
 [[package]]
 name = "klats-ui"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "egui",
  "klats-core",
@@ -2818,6 +2828,7 @@ dependencies = [
  "signal-hook-registry",
  "socket2",
  "tokio-macros",
+ "tracing",
  "windows-link 0.101.0",
 ]
 
@@ -3791,6 +3802,7 @@ dependencies = [
  "rustix 1.1.7",
  "serde",
  "serde_repr",
+ "tokio",
  "tracing",
  "uds_windows",
  "uuid",

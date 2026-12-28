@@ -1,5 +1,19 @@
 # Changes
 
+## 0.10.0
+
+- Show Claude a window or a part of the screen: choose it, look at the picture, press Send. Claude can also ask for a window in a step
+- Administrator steps on Linux devices: the `sudo` password is typed in Klats and stays in memory
+- The device password is typed in Klats too, a separate window is no longer needed
+- Files on a device are copied before a step and returned with one button, with their owner and rights
+- Steps on a COM port: see what a board writes and answer it
+- One step for several devices
+- Reminders: a saved task appears in the queue every day, week or month, you still run it yourself
+- Claude can attach small text files to a task, their text is shown before the run
+- Ready tasks for a first try: free space, internet, errors, autostart
+- A console window closed too early is reported as stopped, not as a strange error code
+- Claude is reminded of an unread result three times, not in every answer
+
 ## 0.9.0
 
 - Windows computers work as other devices: steps run there in PowerShell over SSH, the form copies the command that switches SSH on

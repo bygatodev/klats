@@ -48,12 +48,13 @@ struct Saved { hash: String, note: String, #[serde(default)] question: String, #
 
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 pub struct Live { pub task: Task, pub values: Vec<String>, pub runs: Vec<Run>, pub note: String, /// Питання до Claude, надіслане замість запуску або після нього.
-    pub question: String, pub stamp: String, pub declined: bool, pub chain: bool, via: Via, store: Store, wake: Wake, saved: Instant, pub trouble: Option<String>, sessions: Vec<(Shell, crate::session::Session)> }
+    pub question: String, pub stamp: String, pub declined: bool, pub chain: bool, /// Паролі sudo для пристроїв: лише в пам'яті, доки завдання відкрите.
+    pub keys: Vec<(String, String)>, bring: Option<(usize, std::sync::mpsc::Receiver<Result<(), End>>, Sender<Ctl>)>, via: Via, store: Store, wake: Wake, saved: Instant, pub trouble: Option<String>, sessions: Vec<(Shell, crate::session::Session)> }
 
 impl Live {
     pub fn new(store: &Store, task: Task, via: Via, wake: Wake, load: bool) -> Self {
         let values = task.asks.iter().map(|a| if a.kind == Kind::Choice && a.default.is_empty() { a.options[0].clone() } else { a.default.clone() }).collect();
-        let mut l = Live { runs: task.steps.iter().map(Run::new).collect(), values, note: String::new(), question: String::new(), stamp: String::new(), declined: false, chain: false, via, store: store.clone(), wake, saved: Instant::now(), trouble: None, sessions: vec![], task };
+        let mut l = Live { runs: task.steps.iter().map(Run::new).collect(), values, note: String::new(), question: String::new(), stamp: String::new(), declined: false, chain: false, keys: vec![], bring: None, via, store: store.clone(), wake, saved: Instant::now(), trouble: None, sessions: vec![], task };
         if let Some(s) = std::fs::read(store.state(&l.task.id)).ok().filter(|_| load).and_then(|b| serde_json::from_slice::<Saved>(&b).ok()).filter(|s| s.hash == l.task.hash && s.runs.len() == l.runs.len()) {
             l.note = s.note; l.question = s.question; l.stamp = s.stamp; l.declined = s.declined;
             if s.values.len() == l.values.len() { for (i, v) in s.values.into_iter().enumerate() { if l.task.asks[i].kind != Kind::Secret { l.values[i] = v; } } }
@@ -65,8 +66,13 @@ impl Live {
                 r.shared.lock().unwrap().screen.add(&s.out);
             }
         }
+        l.keys = l.task.steps.iter().filter(|s| s.admin && !s.device.is_empty()).map(|s| s.device.clone()).fold(vec![], |mut v: Vec<(String, String)>, d| { if !v.iter().any(|x| x.0 == d) { v.push((d, String::new())); } v });
         l
     }
+    /// Пристрої, які можуть спитати пароль sudo.
+    pub fn locks(&self) -> Vec<usize> { self.keys.iter().enumerate().filter(|(_, k)| crate::device::get(&k.0).is_ok_and(|d| d.asks_sudo())).map(|x| x.0).collect() }
+    fn key(&self, d: &str) -> String { self.keys.iter().find(|k| k.0 == d).map(|k| k.1.clone()).unwrap_or_default() }
+    pub fn bringing(&self) -> Option<usize> { self.bring.as_ref().map(|b| b.0) }
     pub fn running(&self) -> bool { self.runs.iter().any(|r| r.st == St::Running) }
     pub fn finished(&self) -> bool { self.declined || self.runs.iter().zip(&self.task.steps).all(|(r, s)| matches!(r.st, St::Ok | St::Skipped) || r.st.bad() && r.st != St::Stopped && s.may_fail) }
     pub fn status(&self) -> &'static str {
@@ -78,24 +84,27 @@ impl Live {
         if self.runs.iter().all(|r| r.st == St::New) { "not-run" } else if self.runs.iter().any(|r| r.st == St::New) { "partial" } else { "ok" }
     }
     pub fn edited(&self, i: usize) -> bool { self.runs[i].code.trim_matches('\n') != self.task.steps[i].code.trim_matches('\n') }
-    pub fn risks(&self, i: usize) -> Vec<String> { let d = &self.task.steps[i].danger; let mut v: Vec<String> = if d.is_empty() { vec![] } else { vec![d.clone()] }; v.extend(risk::find(&self.runs[i].code).into_iter().map(String::from)); v }
+    pub fn risks(&self, i: usize) -> Vec<String> { let d = &self.task.steps[i].danger; let mut v: Vec<String> = if d.is_empty() { vec![] } else { vec![d.clone()] }; v.extend(risk::find(&self.runs[i].code).into_iter().chain(self.task.files.iter().flat_map(|f| risk::find(&f.text))).map(String::from)); let mut o: Vec<String> = vec![]; for x in v { if !o.contains(&x) { o.push(x); } } o }
     /// Незаповнені поля.
     pub fn missing(&self) -> Option<String> { self.task.asks.iter().zip(&self.values).find(|(a, v)| !a.optional && v.trim().is_empty()).map(|(a, _)| if a.label.is_empty() { a.id.clone() } else { a.label.clone() }) }
     pub fn run(&mut self, i: usize) -> Res<()> {
         if self.running() { return Err("Спершу дочекайтеся кінця поточного кроку.".into()); }
         if let Some(m) = self.missing() { return Err(format!("Заповніть поле «{m}».")); }
         let s = &self.task.steps[i];
-        if s.shell == Shell::Manual { return Ok(()); }
+        if s.shell.by_hand() { return Ok(()); }
+        if self.bring.is_some() { return Err("Дочекайтеся, доки файли повернуться на пристрій.".into()); }
         // Для SSH в окремому вікні значення стоять у командному рядку, його видно іншим програмам.
         if s.shell == Shell::Ssh && s.terminal && self.task.asks.iter().any(|a| a.kind == Kind::Secret) { return Err("Паролі не можна безпечно передати у SSH в окремому вікні. Приберіть terminal або поле secret.".into()); }
         let device = if s.device.is_empty() { None } else { Some(crate::device::get(&s.device)?) };
+        if s.admin && device.as_ref().is_some_and(|d| d.via == "adb") { return Err("На телефоні по кабелю прав адміністратора немає.".into()); }
         let files = self.store.files(&self.task.id); let _ = std::fs::create_dir_all(&files);
+        for f in &self.task.files { let p = files.join(&f.name); if std::fs::read(&p).ok().as_deref() != Some(f.text.as_bytes()) { write(&p, f.text.as_bytes())?; } }
         let mut env: Vec<(String, String)> = self.task.asks.iter().zip(&self.values).map(|(a, v)| (a.var(), v.clone())).collect();
         env.push(("KLATS_FILES".into(), files.display().to_string()));
         // Завдання, збережені ще під старою назвою програми.
         // У спільній консолі набір змінних має бути однаковий для всіх кроків: інший набір означав би нову консоль без уже створених змінних.
         if self.task.session || self.runs[i].code.contains("PULT_") { let old: Vec<_> = env.iter().filter_map(|(k, v)| Some((format!("PULT_{}", k.strip_prefix("KLATS_")?), v.clone()))).collect(); env.extend(old); }
-        let secrets = self.task.asks.iter().zip(&self.values).filter(|(a, _)| a.kind == Kind::Secret).map(|(_, v)| v.clone()).collect();
+        let secrets = self.task.asks.iter().zip(&self.values).filter(|(a, _)| a.kind == Kind::Secret).map(|(_, v)| v.clone()).chain(self.keys.iter().map(|k| k.1.clone())).filter(|k| !k.is_empty()).collect();
         let sh = Arc::new(Mutex::new(Shared { screen: Screen::new(secrets), end: None }));
         let session = (self.task.session && crate::session::fits(s.shell) && !s.terminal).then(|| { if let Some(x) = self.sessions.iter().find(|x| x.0 == s.shell) { x.1.clone() } else { let x = crate::session::Session::default(); self.sessions.push((s.shell, x.clone())); x } });
         // Консоль почнеться заново (Клац закривали, крок зупинили, змінили поле), а попередні кроки щось у ній лишили: кажемо про це одразу.
@@ -103,14 +112,17 @@ impl Live {
             sh.lock().unwrap().screen.add(&tf("[це нова консоль: змінних із попередніх кроків у ній немає; якщо вони потрібні, виконайте все з кроку 1]\n", &[]));
         }
         let copy = Arc::new(Mutex::new(None));
-        let before: Option<run::Before> = if s.backup.is_empty() { None } else { let (b, d, c) = (s.backup.clone(), self.store.copies(&self.task.id), copy.clone()); Some(Box::new(move || { let (d, n) = crate::backup::make(&b, &d)?; *c.lock().unwrap() = Some(d); Ok(tf("[копію зроблено, файлів: {}]\n", &[&n])) })) };
-        let r = &mut self.runs[i];
+        let before: Option<run::Before> = if s.backup.is_empty() { None } else if let Some(v) = device.clone() {
+            let (b, d, c, k, t) = (s.backup.clone(), self.store.copies(&self.task.id), copy.clone(), if s.admin && v.sh() != "powershell" { Some(self.key(&s.device)) } else { None }, s.timeout);
+            Some(Box::new(move |rx| { let (d, t) = crate::far::save(&v, &b, &d, k.as_deref(), t, rx)?; *c.lock().unwrap() = Some(d); Ok(t) }))
+        } else { let (b, d, c) = (s.backup.clone(), self.store.copies(&self.task.id), copy.clone()); Some(Box::new(move |_| { let (d, n) = crate::backup::make(&b, &d).map_err(End::Failed)?; *c.lock().unwrap() = Some(d); Ok(tf("[копію зроблено, файлів: {}]\n", &[&n])) })) };
+        let key = self.key(&s.device); let r = &mut self.runs[i];
         r.shelve();
         r.fresh_copy = copy;
         (r.st, r.exit, r.why, r.secs, r.at, r.t0, r.shared, r.cache.0) = (St::Running, None, String::new(), 0.0, now("%Y-%m-%d %H:%M:%S"), Instant::now(), sh.clone(), u64::MAX);
         (r.quiet, r.said, r.told) = ((0, Instant::now()), u64::MAX, u64::MAX);
         let wake = self.wake.clone();
-        let mut job = Job::new(s, &r.code, env); job.device = device;
+        let mut job = Job::new(s, &r.code, env); job.device = device; job.pass = key;
         let own = |p: &str| { let p = std::path::PathBuf::from(run::expand(p)); if p.is_absolute() { p } else { files.join(p) } };
         job.up = s.upload.iter().map(|c| (own(&c.from), c.to.clone())).collect();
         job.down = s.download.iter().map(|c| { let n = crate::far::name_of(&c.from); let p = if c.to.trim().is_empty() { files.join(&n) } else { let p = own(&c.to); if p.is_dir() || c.to.ends_with(['/', '\\']) { p.join(&n) } else { p } }; let ours = p.starts_with(&files) && !p.components().any(|x| x == std::path::Component::ParentDir); (c.from.trim().into(), p, ours) }).collect();
@@ -130,18 +142,25 @@ impl Live {
     }
     fn next(&mut self) -> Res<()> {
         match (0..self.runs.len()).find(|i| !matches!(self.runs[*i].st, St::Ok | St::Skipped) && !(self.runs[*i].st.bad() && self.task.steps[*i].may_fail)) {
-            Some(i) if self.task.steps[i].shell != Shell::Manual => self.run(i),
+            Some(i) if !self.task.steps[i].shell.by_hand() => self.run(i),
             _ => { self.chain = false; Ok(()) }
         }
     }
     pub fn mark(&mut self, i: usize, st: St) { self.runs[i].st = st; self.runs[i].at = now("%Y-%m-%d %H:%M:%S"); self.save(); }
     /// Закриває спільні консолі: завдання завершено або почато спочатку.
     pub fn close(&mut self) { for (_, s) in self.sessions.drain(..) { std::thread::spawn(move || s.close()); } }
-    pub fn restore(&mut self, i: usize) -> Res<u32> { let n = crate::backup::restore(self.runs[i].copy.as_ref().ok_or("Копії немає.")?)?; let t = tf("[копію повернуто, файлів: {}]", &[&n]); self.runs[i].shared.lock().unwrap().screen.add(&t); self.runs[i].copy = None; self.save(); Ok(n) }
+    /// Локальні файли повертає одразу, на пристрій везе у фоні: тоді None, а кінець повідомить poll.
+    pub fn restore(&mut self, i: usize) -> Res<Option<u32>> {
+        if let Some(k) = self.runs[i].copy.clone().filter(|k| k.join("device.json").is_file()) {
+            if self.bring.is_some() || self.running() { return Err("Спершу дочекайтеся кінця поточного кроку.".into()); }
+            let (p, wake) = (self.key(&self.task.steps[i].device), self.wake.clone()); let ((tx, rx), (ctl, cx)) = (std::sync::mpsc::channel(), std::sync::mpsc::channel());
+            std::thread::spawn(move || { let _ = tx.send(crate::far::bring(&k, &p, &cx)); wake(); }); self.bring = Some((i, rx, ctl)); return Ok(None);
+        }
+        let n = crate::backup::restore(self.runs[i].copy.as_ref().ok_or("Копії немає.")?)?; let t = tf("[копію повернуто, файлів: {}]", &[&n]); self.runs[i].shared.lock().unwrap().screen.add(&t); self.runs[i].copy = None; self.save(); Ok(Some(n)) }
     /// Одноразово повідомляє, що крок чекає на відповідь: для сповіщення.
     pub fn waits(&mut self) -> Option<String> {
         let i = self.runs.iter().position(|r| r.st == St::Running)?; let s = &self.task.steps[i];
-        if s.terminal || matches!(s.shell, Shell::Ssh | Shell::Wsl) { return None; }
+        if s.terminal || matches!(s.shell, Shell::Ssh | Shell::Wsl | Shell::Serial) { return None; }
         let r = &mut self.runs[i]; r.asks(Duration::from_secs(3))?; let v = r.quiet.0;
         if r.told == v { return None; } r.told = v; Some(s.title.clone())
     }
@@ -153,6 +172,11 @@ impl Live {
     pub fn decline(&mut self) { self.close(); self.declined = true; self.save(); }
     /// Забирає завершення кроків. true: щось змінилося.
     pub fn poll(&mut self) -> bool {
+        if let Some(r) = self.bring.as_ref().and_then(|b| b.1.try_recv().ok()) {
+            let i = self.bring.take().map(|b| b.0).unwrap_or(0);
+            match r { Ok(()) => { let t = tf("[файли повернуто на пристрій]", &[]); self.runs[i].shared.lock().unwrap().screen.add(&t); self.runs[i].copy = None; self.save(); } Err(e) => self.trouble = Some(format!("Повернуто не все. {}", match e { End::Failed(e) => e, _ => String::new() })) }
+            (self.wake)(); return false;
+        }
         let Some(i) = self.runs.iter().position(|r| r.st == St::Running) else { return false };
         let end = self.runs[i].shared.lock().unwrap().end.take();
         let Some(end) = end else {
@@ -164,7 +188,9 @@ impl Live {
         let r = &mut self.runs[i];
         r.secs = r.t0.elapsed().as_secs_f32(); r.ctl = None;
         if let Some(d) = r.fresh_copy.lock().unwrap().take() { r.copy.get_or_insert(d); }
-        (r.st, r.exit, r.why) = match end { End::Code(c) => (if c == 0 || ok.contains(&c) { St::Ok } else { St::Failed }, Some(c), String::new()), End::Stopped => (St::Stopped, None, String::new()), End::Timeout => (St::Timeout, None, "Вичерпано час, відведений на крок.".into()), End::Failed(e) => (St::Error, None, e) };
+        // Чорне вікно закрили хрестиком: Windows називає це кодом C000013A.
+        let shut = self.task.steps[i].terminal && matches!(end, End::Code(-1073741510));
+        (r.st, r.exit, r.why) = match end { End::Code(_) if shut => (St::Stopped, None, "Вікно закрили раніше, ніж команда завершилася. Перевірте, що вона встигла зробити.".into()), End::Code(c) => (if c == 0 || ok.contains(&c) { St::Ok } else { St::Failed }, Some(c), String::new()), End::Stopped => (St::Stopped, None, String::new()), End::Timeout => (St::Timeout, None, "Вичерпано час, відведений на крок.".into()), End::Failed(e) => (St::Error, None, e) };
         let go = self.chain && (r.st == St::Ok || r.st.bad() && r.st != St::Stopped && self.task.steps[i].may_fail);
         if !go { self.chain = false; }
         self.save();
@@ -178,12 +204,13 @@ impl Live {
         let mut o = format!("# {}\n\n- task: {}\n- status: {}\n- machine: {} ({})\n- updated: {}\n", self.task.title, self.task.id, self.status(), machine_name(), std::env::consts::OS, if self.stamp.is_empty() { now("%Y-%m-%d %H:%M:%S%.6f") } else { self.stamp.clone() });
         if crate::elevate::elevated() { o += "- rights: every step runs as administrator\n"; }
         for (a, v) in self.task.asks.iter().zip(&self.values) { o += &format!("- input {}: {}\n", a.id, if a.kind == Kind::Secret { if v.is_empty() { "(empty)" } else { "(hidden)" } } else { v }); }
+        let v = crate::shot::of(&self.store, &self.task.id); if !v.is_empty() { o += &format!("- pictures from the user: {}\n", v.join(", ")); }
         if !self.question.is_empty() { o += &format!("\n## Question from the user\n\n{}\n", self.question); }
         if !self.note.trim().is_empty() { o += &format!("\n## Note from the user\n\n{}\n", self.note.trim()); }
         for (i, (s, r)) in self.task.steps.iter().zip(&self.runs).enumerate() {
             o += &format!("\n## Step {}: {}\n\n- shell: {}{}{}\n- status: {}", i + 1, s.title, s.shell.key(), if s.admin { ", admin" } else { "" }, if !s.device.is_empty() { format!(", on device {}", s.device) } else if s.host.is_empty() { String::new() } else { format!(", {}", s.host) }, r.st.key());
             if let Some(c) = r.exit { o += &format!(", exit code {c}"); }
-            if r.st != St::New && s.shell != Shell::Manual { o += &format!(", {:.1} s, started {}", r.elapsed(), r.at); }
+            if r.st != St::New && !s.shell.by_hand() { o += &format!(", {:.1} s, started {}", r.elapsed(), r.at); }
             o.push('\n');
             if !r.past.is_empty() { o += &format!("- earlier runs: {}\n", r.past.iter().map(|p| format!("{}{}", p.st.key(), p.exit.map(|c| format!(" ({c})")).unwrap_or_default())).collect::<Vec<_>>().join(", ")); }
             if r.copy.is_some() { o += "- backup: made before the first run, the user can restore it in Klats\n"; }
@@ -227,7 +254,7 @@ mod tests {
         let mut l = Live::new(&s, t, Via::Console, Arc::new(|| {}), true);
         for _ in 0..3 { l.run(0).unwrap(); wait(&mut l); }
         assert_eq!((std::fs::read_to_string(&f).unwrap().as_str(), l.runs[0].past.len(), l.runs[0].past[0].st), ("першеxxx", 2, St::Ok));
-        assert_eq!(l.restore(0).unwrap(), 1); assert_eq!(std::fs::read_to_string(&f).unwrap(), "перше"); assert!(l.restore(0).is_err());
+        assert_eq!(l.restore(0).unwrap(), Some(1)); assert_eq!(std::fs::read_to_string(&f).unwrap(), "перше"); assert!(l.restore(0).is_err());
         l.run(1).unwrap(); wait(&mut l); assert!(l.runs[1].st == St::Error && !l.runs[1].text().contains("ні"));
         l.runs[1].st = St::Skipped; l.run_all().unwrap(); wait(&mut l); assert!(l.runs[0].past.iter().all(|p| p.st == St::Ok)); let _ = std::fs::remove_dir_all(d);
     }

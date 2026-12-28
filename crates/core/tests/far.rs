@@ -19,7 +19,7 @@ fn windows_and_phone() {
     let bytes: Vec<u8> = (0..700_001u32).map(|i| (i * 7 % 256) as u8).collect();
 
     // Телефон: adb передає команду оболонці, як це робить справжній.
-    tool(&bin.join("adb"), &format!("#!/bin/sh\nif [ \"$1\" = devices ]; then printf 'List of devices attached\\nSER1 device product:x model:Pixel_4\\nSER2 unauthorized\\n'; exit; fi\n[ \"$2\" = SER1 ] || {{ echo \"error: device '$2' not found\" >&2; exit 1; }}\nshift 4; cd /; export HOME='{}'; exec sh -c \"$*\"\n", home.display()));
+    tool(&bin.join("adb"), &format!("#!/bin/bash\nif [ \"$1\" = devices ]; then printf 'List of devices attached\\nSER1 device product:x model:Pixel_4\\nSER2 unauthorized\\n'; exit; fi\n[ \"$2\" = SER1 ] || {{ echo \"error: device '$2' not found\" >&2; exit 1; }}\nshift 4; cd /; export HOME='{}'; [ -e \"$HOME/crlf\" ] || exec sh -c \"$*\"\nset -o pipefail; perl -e '$|=1; while(sysread(STDIN,$b,65536)){{ if($b=~s/\\x1a.*//s){{print $b; last}} $b=~s/\\r\\n/\\n/g; print $b }}' | sh -c \"$*\" | perl -pe 's/\\n/\\r\\n/'\n", home.display()));
     let v = klats_core::far::phones().unwrap(); assert!(v.len() == 2 && v[0].ready && !v[1].ready && v[0].model == "Pixel 4");
     let phone = Device { name: "Pixel 4".into(), user: "shell".into(), host: "SER1".into(), via: "adb".into(), ..Device::new().unwrap() };
     let Found::Ready(phone) = device::probe(phone).unwrap() else { panic!() }; device::put(phone.clone()).unwrap();
@@ -31,6 +31,12 @@ fn windows_and_phone() {
     // Чужий файл на цьому комп'ютері не перезаписується, недописаний не лишається.
     let own = d.join("own.txt"); std::fs::write(&own, "моє").unwrap(); let mut l = task("pixel 4", &format!("download=[{{from='~/нова тека/я 1.bin',to='{}'}}]", own.display()), ""); l.run(0).unwrap(); wait(&mut l, 20); assert!(l.runs[0].st == St::Error && l.runs[0].why.contains("уже є") && std::fs::read_to_string(&own).unwrap() == "моє");
     let mut l = task("pixel 4", "download=[{from='/нема'}]", ""); l.run(0).unwrap(); wait(&mut l, 20); assert!(l.runs[0].st == St::Error && !st.files("t4").join("нема").exists() && !st.files("t4").join("нема.klats-part").exists(), "{}", l.runs[0].why);
+    // adb у Windows псує все, що не текст, в обидва боки: файли й копії мають лишитися цілими, код завершення теж.
+    std::fs::write(home.join("crlf"), "").unwrap(); let mut l = task("pixel 4", &format!("backup=['~/нова тека']\nupload=[{{from='{}',to='~/туди.bin'}}]\ndownload=[{{from='~/нова тека/я 1.bin'}}]", st.files("t2").join("я 1.bin").display()), "echo зіпсовано > \"$HOME/нова тека/б'к.bin\""); l.run(0).unwrap(); wait(&mut l, 20);
+    assert_eq!(l.runs[0].st, St::Ok, "{} {}", l.runs[0].why, l.runs[0].text()); assert!(std::fs::read(st.files(&l.task.id).join("я 1.bin")).unwrap() == bytes && std::fs::read(home.join("туди.bin")).unwrap() == bytes);
+    assert_eq!(l.restore(0).unwrap(), None); let t = Instant::now(); while l.bringing().is_some() { l.poll(); assert!(t.elapsed().as_secs() < 20); std::thread::sleep(Duration::from_millis(20)); } assert!(l.trouble.is_none(), "{:?}", l.trouble); assert!(std::fs::read(home.join("нова тека/б'к.bin")).unwrap() == bytes);
+    let mut l = task("pixel 4", "download=[{from='/нема'}]", ""); l.run(0).unwrap(); wait(&mut l, 20); assert!(l.runs[0].st == St::Error && l.runs[0].why.contains("No such") && std::fs::read_dir(st.files(&l.task.id)).map_or(0, |d| d.count()) == 0, "{}", l.runs[0].why);
+    std::fs::remove_file(home.join("crlf")).unwrap();
 
     let Some(ps) = ["pwsh"].iter().find_map(|p| klats_core::run::find(p)).filter(|_| Path::new("/usr/sbin/sshd").exists()) else { eprintln!("немає pwsh або sshd, Windows пропущено"); return };
     tool(&bin.join("powershell.exe"), &format!("#!/bin/sh\nexec '{}' \"$@\"\n", ps.display())); let _ = std::fs::create_dir_all("/run/sshd");
@@ -56,6 +62,11 @@ fn windows_and_phone() {
     l.stop(); wait(&mut l, 10); std::thread::sleep(Duration::from_millis(1500)); let a = std::fs::read(&mark).unwrap(); std::thread::sleep(Duration::from_millis(1200)); assert_eq!(a, std::fs::read(&mark).unwrap(), "код живе після зупинки");
     let src = d.join("файл з дому.bin"); std::fs::write(&src, &bytes).unwrap(); let r = run(&format!("upload=[{{from='{}',to='~/тека/'}}]\ndownload=[{{from='~/тека/копія.bin'}}]", src.display()), "Copy-Item (Join-Path $HOME 'тека/файл з дому.bin') (Join-Path $HOME 'тека/копія.bin')");
     assert_eq!(r.0, St::Ok, "{r:?}"); assert_eq!(std::fs::read(st.files(&r.4).join("копія.bin")).unwrap(), bytes);
+    // Копія перед кроком і повернення: файл лишається на своєму місці, новий не зникає.
+    let f = home.join("тека/ї.conf"); std::fs::write(&f, "добре").unwrap(); let mut l = task("ПК", "backup=['~/тека','~/немає']", "Set-Content -LiteralPath (Join-Path $HOME 'тека/ї.conf') 'зіпсовано'; Set-Content -LiteralPath (Join-Path $HOME 'тека/новий') 'x'"); l.run(0).unwrap(); wait(&mut l, 60);
+    assert_eq!(l.runs[0].st, St::Ok, "{} {}", l.runs[0].why, l.runs[0].text()); assert!(std::fs::read_to_string(&f).unwrap().contains("зіпс")); assert_eq!(l.restore(0).unwrap(), None); let t = Instant::now(); while l.bringing().is_some() { l.poll(); assert!(t.elapsed().as_secs() < 30); std::thread::sleep(Duration::from_millis(20)); }
+    assert!(l.trouble.is_none(), "{:?}", l.trouble); assert!(std::fs::read_to_string(&f).unwrap() == "добре" && home.join("тека/новий").exists() && std::fs::read(home.join("тека/копія.bin")).unwrap() == bytes);
+    let r = run("backup=['відносний']", "'x'"); assert!(r.0 == St::Error && r.5.contains("повний шлях"), "{r:?}");
     let r = run("download=[{from='~/нема.txt'}]", ""); assert!(r.0 == St::Error && !st.files(&r.4).join("нема.txt").exists(), "{r:?}");
     let _ = srv.kill(); let _ = srv.wait(); let _ = std::fs::remove_dir_all(d);
 }

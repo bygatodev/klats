@@ -36,9 +36,11 @@ fn show(e: &Entry) -> bool {
         Err(m) => { println!("{}: {}", e.id, plain(&msg(m))); false }
         Ok(t) => {
             println!("\n\x1b[1m{}\x1b[0m  ({})", plain(&t.title), e.id); if !t.about.is_empty() { println!("{}", plain(&t.about)); }
+            for f in &t.files { println!("\n\x1b[1m{}\x1b[0m", plain(&f.name)); for l in plain(&f.text).lines() { println!("  \x1b[36m│\x1b[0m {l}"); } }
             for (i, s) in t.steps.iter().enumerate() {
                 println!("\n\x1b[1m{}. {}\x1b[0m  [{}{}{}]", i + 1, plain(&s.title), s.shell.name(), if s.admin { tr(", адміністратор") } else { "" }, if !s.device.is_empty() { format!(", {}", plain(&klats_core::device::get(&s.device).map_or_else(|_| s.device.clone(), |d| format!("{} {}", d.name, d.address())))) } else if s.host.is_empty() { String::new() } else { format!(", {}", plain(&s.host)) });
                 if !s.about.is_empty() { println!("{}", plain(&s.about)); }
+                for (n, v) in [(tr("Надішле на пристрій. Файл із такою назвою там буде замінено:"), &s.upload), (tr("Забере з пристрою на цей комп'ютер:"), &s.download)] { if !v.is_empty() { println!("{n}"); for c in v { println!("  {} → {}", plain(&c.from), plain(&c.to)); } } }
                 for l in plain(&s.code).trim_matches('\n').lines() { println!("  \x1b[36m│\x1b[0m {l}"); }
                 for r in std::iter::once(s.danger.clone()).filter(|d| !d.is_empty()).chain(klats_core::risk::find(&s.code).into_iter().map(String::from)) { println!("  \x1b[33m{}\x1b[0m", plain(&tf("Увага: {}", &[&msg(&r)]))); }
             }
@@ -70,11 +72,13 @@ fn go(st: &Store, e: &Entry) -> i32 {
             if a.optional || !l.values[i].is_empty() { break; }
         }
     }
+    for i in l.locks() { let q = tf("Пароль sudo: {}", &[&l.keys[i].0]) + ": "; let Some(v) = secret(&q) else { return 1 }; l.keys[i].1 = v; }
     unsafe { libc::signal(libc::SIGINT, on_int as *const () as libc::sighandler_t); }
     for i in 0..l.runs.len() {
         if matches!(l.runs[i].st, St::Ok | St::Skipped) { continue; }
         let s = l.task.steps[i].clone();
         println!("\n\x1b[1m── {}. {}\x1b[0m", i + 1, plain(&s.title));
+        if s.shell == Shell::Shot { println!("{}\n{}", plain(&s.about), tr("Знімок вікна можна показати лише в програмі з вікном, крок пропущено.")); l.mark(i, St::Skipped); continue; }
         if s.shell == Shell::Manual {
             println!("{}", plain(&s.about));
             match prompt(tr("Зроблено? [т]ак / [п]ропустити: ")).as_deref().map(str::trim) { Some("т" | "Т" | "так" | "y") => l.mark(i, St::Ok), Some("п" | "П" | "s") => l.mark(i, St::Skipped), _ => break }

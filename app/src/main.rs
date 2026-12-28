@@ -1,4 +1,5 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+mod grab;
 #[cfg(unix)]
 mod cli;
 #[cfg(unix)]
@@ -10,6 +11,7 @@ mod win;
 use klats_core::{lang::{self, tf, tr}, store::{config_dir, Settings}};
 
 fn main() {
+    if klats_core::device::askpass() { return; }
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|a| a == "--helper") { klats_core::elevate::helper_main(&args[1..]); return; }
     if args.first().is_some_and(|a| a == "--mcp") { klats_core::mcp::main(args.iter().any(|a| a == "--ext")); return; }

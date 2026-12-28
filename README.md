@@ -32,9 +32,12 @@ Claude often asks you to paste commands into a terminal and copy the output back
 - Runs PowerShell, CMD, Bash, Python, WSL and SSH, one step at a time or all in a row
 - Runs commands on your other devices: Windows and Linux computers, a NAS, a router, a Mac over SSH, an Android phone over the cable. Nothing is installed there
 - Copies files between this computer and your devices
-- Asks for administrator rights only for the steps that need them
+- Shows Claude a window when the error is not in the console: you choose the window and see the picture before it is sent
+- Listens to boards on a COM port and sends your answers
+- Reminds you of saved tasks every day, week or month. They wait in the queue, you still press the button
+- Asks for administrator rights only for the steps that need them, on devices too: the `sudo` password stays in memory
 - Notices when a program waits for an answer, offers Yes and No, hides passwords
-- Copies files before a step, so you can restore them with one button
+- Copies files before a step, on this computer or on a device, so you can restore them with one button
 - Lets you edit the code, skip a step or decline the task
 - Keeps history and saves tasks you want to run again
 - Sits next to the clock and tells you about new tasks and finished work
@@ -70,7 +73,7 @@ Then just ask, for example: "Show free disk space through Klats".
 
 1. Turn SSH on the device on. Linux: `sudo apt install openssh-server`. NAS: a switch in its settings. Windows: the **Switch SSH on in Windows** button in the form of a new device copies the command for it. The **Find devices** button lists devices that already have SSH on, and boards, programmers and phones connected by cable: Claude sees their ports and can suggest how to flash them.
 2. In Klats open **Settings → Devices → Add a device**, enter a name and the address, press **Check**.
-3. Type the device password once in the window that opens, or run the copied command on the device. After that Klats logs in with its own key.
+3. Type the device password once, or run the copied command on the device. After that Klats logs in with its own key.
 
 An Android phone is easier: switch USB debugging on, connect the cable, press **Find devices** and **Add**. Klats needs `adb` for this: `winget install Google.PlatformTools` or `sudo apt install adb`. Without a cable there is Termux: `pkg install openssh`, then `passwd` and `sshd`, port 8022.
 
@@ -81,6 +84,8 @@ Then ask: "Through Klats check the disks on the NAS". The task waits in Klats as
 - Tasks never start by themselves, and there is no setting that allows it
 - The code that runs is the code on the screen. If the task file changes, the button is locked for a moment and the change is shown
 - Hidden characters in the code are made visible
+- Files that Claude attaches to a task are shown with their text
+- Klats takes no pictures by itself. A picture of a window goes to Claude only after you have seen it and pressed Send
 - Passwords from task fields and password prompts are masked in the output and not written to disk
 - Klats connects only to the devices you added and checks their keys. Claude does not see their addresses
 - No telemetry. Klats itself connects only to your devices and, once a day, to GitHub to ask for a new version. The check can be switched off, an update starts only when you press the button, and its Ed25519 signature is verified first. Your commands may, and Claude receives their output

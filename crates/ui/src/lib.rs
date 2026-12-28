@@ -156,7 +156,7 @@ pub fn title_bar_as(ui: &Ui, h: f32, close: &str) -> (bool, Cut) {
     (false, k)
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Icon { Close, Max, Min, Play, Copy, Edit, Skip, Plus, Folder, Tune, List, Save, Trash, Pin, Undo, Report, Clock, More }
+pub enum Icon { Close, Max, Min, Play, Copy, Edit, Skip, Plus, Folder, Tune, List, Save, Trash, Pin, Undo, Report, Clock, More, Camera }
 /// Кнопка-значок із підказкою.
 pub fn icon(ui: &Ui, r: Rect, i: Icon, tip: &str, col: Color32, on: bool) -> bool { icon_q(ui, r, i, tip, col, on).clicked() }
 pub fn icon_q(ui: &Ui, r: Rect, i: Icon, tip: &str, col: Color32, on: bool) -> Response {
@@ -189,6 +189,7 @@ fn sign(p: &Painter, o: Pos2, i: Icon, col: Color32) {
         Icon::Trash => { l(&[(-6.0, -4.0), (6.0, -4.0)]); l(&[(-2.0, -4.0), (-2.0, -6.0), (2.0, -6.0), (2.0, -4.0)]); l(&[(-4.5, -4.0), (-3.8, 6.0), (3.8, 6.0), (4.5, -4.0)]); }
         Icon::Pin => { l(&[(-3.0, -6.0), (3.0, -6.0)]); l(&[(-2.0, -6.0), (-2.0, -1.0), (-4.5, 1.5), (4.5, 1.5), (2.0, -1.0), (2.0, -6.0)]); l(&[(0.0, 1.5), (0.0, 6.5)]); }
         Icon::Undo => { l(&[(-2.0, -6.0), (-5.5, -2.5), (-2.0, 1.0)]); l(&[(-5.5, -2.5), (2.5, -2.5), (5.5, 0.5), (5.5, 2.5), (2.5, 5.5), (-3.0, 5.5)]); }
+        Icon::Camera => { l(&[(-6.5, -3.5), (-3.0, -3.5), (-1.8, -5.5), (1.8, -5.5), (3.0, -3.5), (6.5, -3.5), (6.5, 5.0), (-6.5, 5.0), (-6.5, -3.5)]); p.circle_stroke(o + vec2(0.0, 0.6), 2.6, st); }
         Icon::Clock => { p.circle_stroke(o, 6.0, st); l(&[(0.0, -3.5), (0.0, 0.0), (2.8, 1.8)]); }
         Icon::More => for x in [-5.0, 0.0, 5.0] { p.circle_filled(o + vec2(x, 0.0), 1.6, col); },
         Icon::Report => { sq(-5.0, -6.0, 10.0, 12.0); for y in [-2.5, 0.0, 2.5] { l(&[(-2.5, y), (2.5, y)]); } }

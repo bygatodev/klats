@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Job { pub shell: Shell, pub code: String, pub cwd: String, pub env: Vec<(String, String)>, pub host: String, pub key: String, #[serde(default)] pub port: u16, pub terminal: bool, pub timeout: u64, #[serde(default)] pub sudo: bool, #[serde(default)] pub here: bool, #[serde(default)] pub device: Option<crate::device::Device>, #[serde(default)] pub up: Vec<(PathBuf, String)>, /// Звідки, куди, і чи це тека завдання.
-    #[serde(default)] pub down: Vec<(String, PathBuf, bool)> }
+    #[serde(default)] pub down: Vec<(String, PathBuf, bool)>, #[serde(default)] pub baud: u32, /// На пристрої: від імені root, пароль лише в пам'яті.
+    #[serde(skip)] pub root: bool, #[serde(skip)] pub pass: String }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum End { Code(i32), Stopped, Timeout, Failed(String) }
 pub enum Ctl { Input(String), Stop }
@@ -19,7 +20,7 @@ pub enum Ev { Out(Vec<u8>), End(End) }
 pub enum Via { Window, Console }
 
 impl Job {
-    pub fn new(s: &Step, code: &str, env: Vec<(String, String)>) -> Self { Job { shell: s.shell, code: code.replace("\r\n", "\n"), cwd: if s.shell == Shell::Ssh { s.cwd.trim().into() } else { expand(&s.cwd) }, env, host: s.host.clone(), key: expand(&s.key), port: s.port, terminal: s.terminal, timeout: s.timeout, sudo: false, here: false, device: None, up: vec![], down: vec![] } }
+    pub fn new(s: &Step, code: &str, env: Vec<(String, String)>) -> Self { Job { shell: s.shell, code: code.replace("\r\n", "\n"), cwd: if s.shell == Shell::Ssh { s.cwd.trim().into() } else { expand(&s.cwd) }, env, host: s.host.clone(), key: expand(&s.key), port: s.port, terminal: s.terminal, timeout: s.timeout, sudo: false, here: false, device: None, up: vec![], down: vec![], baud: s.baud, root: false, pass: String::new() } }
 }
 /// ~ та %ЗМІННА% у шляхах.
 pub fn expand(p: &str) -> String {
@@ -33,15 +34,17 @@ pub fn expand(p: &str) -> String {
     o + r
 }
 /// Підготовка перед кроком (копія файлів). Помилка скасовує крок.
-pub type Before = Box<dyn FnOnce() -> Res<String> + Send>;
+pub type Before = Box<dyn FnOnce(&Receiver<Ctl>) -> Result<String, End> + Send>;
 pub fn start(mut job: Job, mut admin: bool, via: Via, before: Option<Before>, session: Option<crate::session::Session>, on: impl Fn(Ev) + Send + Sync + 'static) -> Sender<Ctl> {
     let (tx, rx) = channel();
+    // Права на пристрої дає його власний sudo, а не цей комп'ютер.
+    if job.device.is_some() && admin { job.root = true; admin = false; }
     job.here = via == Via::Console;
     // У вікні термінала Linux пароль питає сам sudo.
     if cfg!(unix) && admin && job.terminal && !crate::elevate::elevated() { job.sudo = true; admin = false; }
     std::thread::spawn(move || {
         let on = std::sync::Arc::new(on);
-        if let Some(f) = before { match f() { Ok(s) => on(Ev::Out(s.into_bytes())), Err(e) => { on(Ev::End(End::Failed(e))); return; } } }
+        if let Some(f) = before { match f(&rx) { Ok(s) => on(Ev::Out(s.into_bytes())), Err(e) => { on(Ev::End(e)); return; } } }
         let e = if let (Some(s), false) = (session, job.terminal) { if admin && !crate::elevate::elevated() { End::Failed("Крок адміністратора не може йти у спільній консолі. Запустіть Клац від імені адміністратора.".into()) } else { s.step(&job, &rx, on.clone()) } } else if admin && !crate::elevate::elevated() { crate::elevate::ask(&job, via, &rx, on.clone()) } else { local(&job, &rx, on.clone()) };
         on(Ev::End(e));
     });
@@ -93,7 +96,7 @@ pub fn program(s: Shell) -> Res<PathBuf> {
         Shell::Python => find("python3").or_else(|| find("python")).map_or_else(|| miss("Python"), Ok),
         Shell::Wsl => Ok(system("System32\\wsl.exe")).and_then(|p: PathBuf| if p.is_file() { Ok(p) } else { miss("WSL") }),
         Shell::Ssh => find("ssh").map_or_else(|| miss("ssh"), Ok),
-        Shell::Manual => Err("Цей крок виконують руками.".into()),
+        Shell::Manual | Shell::Serial | Shell::Shot => Err("Цей крок виконують руками.".into()),
     }
 }
 pub(crate) fn quote(s: &str) -> String { format!("'{}'", s.replace('\'', "'\\''")) }
@@ -160,6 +163,7 @@ fn command(j: &Job, t: &Path) -> Res<(Command, Option<String>)> {
             };
             if sh == "powershell" { if j.terminal { a.push(crate::far::window(j)?); } else { let (c, t) = crate::far::boss(j, &mark(t)); a.push(c); stdin = Some(t); } }
             else if j.terminal { let cd = if j.cwd.is_empty() { String::new() } else if let Some(r) = j.cwd.strip_prefix("~/") { format!("cd \"$HOME\"/{} || exit 1\n", quote(r)) } else if j.cwd == "~" { String::new() } else { format!("cd {} || exit 1\n", quote(&j.cwd)) }; a.push(format!("{sh} -c {}", quote(&format!("{}{cd}{}", exports(j), j.code)))); }
+            else if j.root { a.push(crate::device::lift(&format!("{sh} -s"))); stdin = Some(format!("{}\n{}", j.pass, crate::device::wrap(sh, &j.code, &exports(j), &j.cwd, &mark(t)))); }
             else { a.push(format!("{sh} -s")); stdin = Some(crate::device::wrap(sh, &j.code, &exports(j), &j.cwd, &mark(t))); }
             c.args(a);
         }
@@ -228,6 +232,7 @@ unsafe fn limit(job: windows::Win32::Foundation::HANDLE, f: windows::Win32::Syst
 impl Drop for Tree { fn drop(&mut self) { unsafe { limit(self.job, Default::default()); let _ = windows::Win32::Foundation::CloseHandle(self.job); } } }
 
 pub fn local(j: &Job, rx: &Receiver<Ctl>, on: std::sync::Arc<impl Fn(Ev) + Send + Sync + 'static>) -> End {
+    if j.shell == Shell::Serial { return crate::serial::run(j, rx, &*on); }
     let Some(d) = j.device.as_ref().filter(|_| !j.up.is_empty() || !j.down.is_empty()) else { return body(j, rx, on) };
     for (a, b) in &j.up { if let Err(e) = crate::far::push(d, a, b, j.timeout, rx, &*on) { return e; } }
     let e = if j.code.trim().is_empty() { End::Code(0) } else { body(j, rx, on.clone()) };
