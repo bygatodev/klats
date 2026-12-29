@@ -1,6 +1,6 @@
 # Запуск кнопкою: Actions → Release → Run workflow. Збирає чернетку випуску, її бачить лише автор.
 # Мітка vX.Y.Z з'являється сама, коли автор публікує чернетку.
-# Спершу автор підписує klats-setup.exe на своєму ПК (crates/key) і додає klats-setup.sig.
+# Спершу автор підписує інсталятор на своєму ПК і додає Klats.sig.
 # Ключа підпису на GitHub немає навмисно: зламаний обліковий запис не дасть змоги підсунути оновлення.
 name: Release
 on:
@@ -37,4 +37,4 @@ jobs:
         run: |
           cd out
           gh release create "v$V" --draft --target "$GITHUB_SHA" --title "Klats $V" --notes-file notes.md \
-            klats-setup.exe klats.deb klats-linux.tar.gz klats-setup.txt klats-unsigned.apk SHA256SUMS.txt
+            klats-setup.exe klats.deb klats-linux.tar.gz sign/* klats-unsigned.apk SHA256SUMS.txt

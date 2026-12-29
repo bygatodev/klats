@@ -1,7 +1,8 @@
 <p align="center"><img src="assets/logo.svg" width="128" alt=""></p>
 <h1 align="center">Klats</h1>
 <p align="center">A queue of commands from Claude. You see the code and press Run, the output goes back by itself.<br><a href="README.uk.md">Українською</a></p>
-<p align="center"><a href="https://github.com/bygatodev/klats/releases/latest/download/klats-setup.exe"><img src="docs/download.png" width="270" alt="Download Klats for Windows"></a> <a href="https://github.com/bygatodev/klats/releases/latest/download/klats.deb"><img src="docs/get-deb.png" width="270" alt="Download the .deb package"></a> <a href="https://github.com/bygatodev/klats/releases/latest/download/klats-linux.tar.gz"><img src="docs/get-linux.png" width="270" alt="Download for other Linux"></a></p>
+<p align="center"><a href="https://github.com/bygatodev/klats/releases/latest/download/klats-setup.exe"><img src="docs/download.png" width="380" alt="Download Klats for Windows"></a> <a href="https://github.com/bygatodev/klats/releases/latest/download/klats.apk"><img src="docs/get-android.png" width="380" alt="Download for Android"></a></p>
+<p align="center"><a href="https://github.com/bygatodev/klats/releases/latest/download/klats.deb"><img src="docs/get-deb.png" width="380" alt="Download the .deb package"></a> <a href="https://github.com/bygatodev/klats/releases/latest/download/klats-linux.tar.gz"><img src="docs/get-linux.png" width="380" alt="Download for other Linux"></a></p>
 <p align="center"><a href="#install">How to install</a> · <a href="https://github.com/bygatodev/klats/releases">What's new and all versions</a></p>
 
 ![A task waiting in Klats](docs/review.png)
@@ -16,7 +17,7 @@
 
 *Klats* (клац) is the Ukrainian word for a click: Claude suggests, your click runs it.
 
-The interface is in English and Ukrainian. It follows the system language and can be switched in settings.
+The interface is in English and Ukrainian, on the phone too. It follows the system language and can be switched in settings.
 
 ## Why
 
@@ -39,6 +40,7 @@ Claude often asks you to paste commands into a terminal and copy the output back
 - Notices when a program waits for an answer, offers Yes and No, hides passwords
 - Copies files before a step, on this computer or on a device, so you can restore them with one button
 - Lets you edit the code, skip a step or decline the task
+- Runs from an Android phone too: the same code on its screen, confirmed with a fingerprint, for one computer or several
 - Keeps history and saves tasks you want to run again
 - Sits next to the clock and tells you about new tasks and finished work
 - Works without a window on Linux servers: `klats list`, `klats run`, `klats watch`, `klats devices`
@@ -52,10 +54,11 @@ All files are in the [latest release](https://github.com/bygatodev/klats/release
 | Windows 10 and 11 | [klats-setup.exe](https://github.com/bygatodev/klats/releases/latest/download/klats-setup.exe) | Run it. Administrator rights are not needed |
 | Ubuntu, Zorin, Mint, Debian | [klats.deb](https://github.com/bygatodev/klats/releases/latest/download/klats.deb) | `sudo apt install ./klats.deb` |
 | Other Linux | [klats-linux.tar.gz](https://github.com/bygatodev/klats/releases/latest/download/klats-linux.tar.gz) | Unpack and run `./install.sh`. Remove with `./install.sh --remove` |
+| Android 10 and newer | [klats.apk](https://github.com/bygatodev/klats/releases/latest/download/klats.apk) | Open the file on the phone and allow the installation. It works together with Klats on the computer, see [below](#approve-from-the-phone) |
 
 The program is not signed with a paid certificate, so SmartScreen may show a warning. If you would rather not trust a ready-made file, build it from source as described below. Checksums are in `SHA256SUMS.txt`.
 
-Tested on Windows 11 and in test environments for Linux. If the icon next to the clock or anything else does not work on your desktop, please [open an issue](https://github.com/bygatodev/klats/issues).
+Tested on Windows 11, on a Pixel phone and in test environments for Linux. If the icon next to the clock or anything else does not work on your desktop, please [open an issue](https://github.com/bygatodev/klats/issues).
 
 ## Connect Claude
 
@@ -81,6 +84,8 @@ Then ask: "Through Klats check the disks on the NAS". The task waits in Klats as
 
 ## Approve from the phone
 
+![Tasks from two computers on the phone, and a task with its code](docs/phone.png)
+
 Klats for Android shows the same tasks with the same code, so you can approve them away from the computer.
 
 1. Install `klats.apk` from the [latest release](https://github.com/bygatodev/klats/releases/latest) on a phone with Android 10 or newer. The phone needs a screen lock.
@@ -88,6 +93,8 @@ Klats for Android shows the same tasks with the same code, so you can approve th
 3. In the app press **Scan the code**.
 
 A notification comes with each new task. Read it, press **Run** and confirm with your fingerprint or PIN. You can also stop a task, decline it, answer a program or write to Claude.
+
+To keep the app from working in the background, press its power button: the connection closes, and tasks are seen only when you open the app yourself.
 
 The phone talks to the computer directly, without anyone's server, so both must be in the same network. Away from home use a VPN such as Tailscale or WireGuard on both. Do not open a port on the router: Klats answers only to private addresses.
 

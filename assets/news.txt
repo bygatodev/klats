@@ -1,10 +1,10 @@
-uk Клац на телефоні Android: підтвердження завдань відбитком пальця
-uk Помилка пояснює, що сталося, чи щось змінилося і що робити
-uk Позначки: лише читає, змінює файли, змінює систему
-uk Файли можна перетягнути у вікно й передати Claude або на пристрій
-uk Видно поступ передачі файлів, а телефон на кабелі працює швидше
-en Klats on an Android phone: approve tasks with a fingerprint
-en An error says what happened, whether anything changed and what to do
-en Marks: only reads, changes files, changes the system
-en Drop files on the window to give them to Claude or a device
-en File transfers show progress, and a phone on the cable is faster
+uk Клац по сповіщенню відкриває Клац поверх вікон і саме те завдання
+uk Видалене з історії зникає разом із вкладеннями, теку можна очистити в налаштуваннях
+uk Вікно Клаца більше не зникає під час знімка екрана
+uk Масштаб змінюють Ctrl з «+» і «-» або коліщатком
+uk Клац на телефоні можна вимкнути, і він зручніший із кількома комп'ютерами
+en A click on a notification opens Klats in front of other windows, on that very task
+en What you delete from history goes with its attachments, settings can clear the folder
+en The Klats window no longer vanishes when you take a screenshot
+en Ctrl with + and - or the wheel changes the scale
+en Klats on the phone can be switched off and is handier with several computers

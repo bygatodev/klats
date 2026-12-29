@@ -61,8 +61,8 @@ impl App {
     pub(super) fn phones(&mut self, ui: &mut Ui) {
         text(ui, tr("Клац на телефоні"), bold(16.0), TEXT);
         text(ui, tr("Коли ви не біля комп'ютера, завдання приходять на телефон. Там видно той самий код, а запуск підтверджує відбиток пальця або PIN-код телефона. Зв'язок прямий, без сторонніх серверів."), font(12.5), DIM); ui.add_space(6.0);
-        let w = ui.available_width().min(620.0); let mut on = self.set.phone; let (r, _) = ui.allocate_exact_size(vec2(w - 16.0, 38.0), Sense::hover());
-        if switch(ui, r.translate(vec2(8.0, 0.0)), tr("Підтвердження з телефона"), tr("Відкриває порт лише для домашньої мережі та VPN"), &mut on) { self.phone_link(on); }
+        let w = ui.available_width().min(620.0); let mut on = self.set.phone;
+        if toggle(ui, w - 16.0, tr("Підтвердження з телефона"), tr("Відкриває порт лише для домашньої мережі та VPN"), &mut on) { self.phone_link(on); }
         if !self.set.phone { ui.add_space(6.0); if btn(ui, tr("Готово"), Look::Ghost, true) { self.view = View::Settings; } return; }
         let near = self.hub.near(); let list = link::phones();
         for p in &list { ui.push_id(&p.cert, |ui| Frame::NONE.fill(PANEL).corner_radius(8.0).inner_margin(Margin::symmetric(10, 8)).show(ui, |ui| {
@@ -129,5 +129,41 @@ impl App {
     pub(super) fn hunt(&mut self) {
         let f = self.find.trim().to_lowercase(); if self.hunted.0 == f { return; } self.hunted = (f.clone(), Default::default()); if f.chars().count() < 3 { return; }
         let (Ok(st), out, wake) = (self.store.clone(), self.hunted.1.clone(), self.wake.clone()) else { return }; std::thread::spawn(move || { for e in std::fs::read_dir(st.root.join("results")).into_iter().flatten().flatten() { let p = e.path(); if p.extension().is_none_or(|x| x != "md") { continue; } if std::fs::read_to_string(&p).is_ok_and(|t| t.to_lowercase().contains(&f)) { if let Some(n) = p.file_stem() { out.lock().unwrap().insert(n.to_string_lossy().into_owned()); } } } wake(); });
+    }
+}
+/// Скільки місця займає тека Клаца й що в ній зайве.
+impl App {
+    /// Масштаб змінюють кнопки, клавіші й коліщатко з Ctrl: межі, запис і найменший розмір вікна для всіх одні.
+    pub(super) fn scale(&mut self, ctx: &Context) {
+        self.wheel *= ctx.input(|i| i.zoom_delta());
+        let step = if self.wheel > 1.25 { 0.1 } else if self.wheel < 0.8 { -0.1 } else { 0.0 }; if step != 0.0 { self.wheel = 1.0; }
+        let z = ((ctx.zoom_factor() + step) * 10.0).round().clamp(7.0, 20.0) / 10.0;
+        if (z - ctx.zoom_factor()).abs() > 0.001 { ctx.set_zoom_factor(z); }
+        if (z - self.set.zoom).abs() > 0.001 { self.set.zoom = z; let r = self.set.save(); self.check(r); }
+        // На малому екрані найменший розмір не може бути більший за сам екран.
+        let p = z * ctx.native_pixels_per_point().unwrap_or(1.0);
+        if (p - self.zoomed).abs() > 0.001 && (ctx.pixels_per_point() - p).abs() < 0.001 { self.zoomed = p; let m = ctx.input(|i| i.viewport().monitor_size).map_or(MIN, |s| MIN.min(s * 0.9)); ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(m)); self.grown = Some(Instant::now()); ctx.request_repaint_after(Duration::from_millis(300)); }
+        // Вікно виросло разом із масштабом: край не має вийти за екран.
+        if self.grown.is_some_and(|t| t.elapsed() > Duration::from_millis(250)) { self.grown = None; #[cfg(windows)] crate::win::keep_in(); }
+    }
+    pub(super) fn room(&mut self, ui: &mut Ui) {
+        let Ok(st) = self.store.clone() else { return };
+        if self.room_at.is_none_or(|t| t.elapsed().as_secs() > 15) { self.room_at = Some(Instant::now()); let (o, s, w) = (self.room.clone(), st.clone(), self.wake.clone()); std::thread::spawn(move || { let r = s.room(); *o.lock().unwrap() = Some(r); w(); }); }
+        let Some(r) = self.room.lock().unwrap().clone() else { return };
+        ui.add_space(6.0); let mut t = tf("Зайнято {}. Завдань в історії: {}.", &[&size(r.all), &r.tasks]); if r.rest > 0 { t += " "; t += &tf("Залишки без завдань: {}.", &[&size(r.rest)]); } text(ui, &t, font(13.5), TEXT);
+        text(ui, tr("Коли видаляєте завдання з історії, його результати й вкладення видаляються теж."), font(12.5), DIM);
+        let Some(all) = self.clear else {
+            if r.tasks > 0 || r.rest > 0 { ui.add_space(4.0); ui.horizontal_wrapped(|ui| { if r.tasks > 0 && btn(ui, tr("Очистити історію"), Look::Plain, true) { self.clear = Some(true); } if r.rest > 0 && btn(ui, tr("Прибрати залишки"), Look::Plain, true) { self.clear = Some(false); } }); } return;
+        };
+        ui.add_space(4.0); text(ui, &if all { tf("Видалити всю історію ({}) з результатами, вкладеннями й копіями файлів? Черга й збережені лишаться. Повернути не вийде.", &[&r.tasks]) } else { tf("Видалити результати й вкладення завдань, яких уже немає ({})? Повернути не вийде.", &[&size(r.rest)]) }, font(13.0), GOLD);
+        ui.horizontal_wrapped(|ui| {
+            if btn(ui, tr("Не видаляти"), Look::Plain, true) { self.clear = None; }
+            if btn(ui, tr("Так, видалити"), Look::Bad, true) {
+                self.clear = None; let mut bad = vec![];
+                if all { self.open.retain(|k, _| k.0 != 2); if self.sel.as_ref().is_some_and(|k| k.0 == 2) { self.sel = None; } self.unmark(); bad = st.forget_all(&st.scan(Place::Archive), Place::Archive); } else { st.sweep(); }
+                let now = st.room(); let freed = size(r.all.saturating_sub(now.all)); *self.room.lock().unwrap() = Some(now); let _ = self.kick.send(());
+                match bad.first() { Some(m) => self.say(true, tf("Не вдалося видалити: {}. {}", &[&bad.len(), &msg(m)])), None if all => self.say(false, tf("Історію очищено, звільнено {}.", &[&freed])), None => self.say(false, tf("Залишки прибрано, звільнено {}.", &[&freed])) }
+            }
+        });
     }
 }

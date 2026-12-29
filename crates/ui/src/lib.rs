@@ -89,6 +89,11 @@ fn paint(ui: &Ui, q: &Response, s: &str, k: Look, on: bool, z: f32) -> bool {
 }
 pub fn button(ui: &Ui, r: Rect, s: &str, k: Look) -> bool { button_z(ui, r, s, k, true, 13.5) }
 
+/// Перемикач на всю ширину w: довге пояснення переходить на другий рядок, а не обрізається.
+pub fn toggle(ui: &mut Ui, w: f32, label: &str, sub: &str, on: &mut bool) -> bool {
+    let h = if sub.is_empty() { 0.0 } else { ui.painter().layout(sub.into(), font(12.0), DIM, (w - 52.0).max(60.0)).size().y };
+    let (r, _) = ui.allocate_exact_size(vec2(w, if sub.is_empty() { 28.0 } else { 24.0 + h }), Sense::hover()); switch(ui, r.translate(vec2(8.0, 0.0)), label, sub, on)
+}
 pub fn switch(ui: &Ui, r: Rect, label: &str, sub: &str, on: &mut bool) -> bool {
     let q = ui.interact(r, ui.id().with(("sw", label, r.min.x as i32)), Sense::click());
     if q.hovered() { ui.painter().rect_filled(r.expand2(vec2(8.0, 0.0)), 4.0, Color32::from_white_alpha(6)); ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
@@ -96,9 +101,9 @@ pub fn switch(ui: &Ui, r: Rect, label: &str, sub: &str, on: &mut bool) -> bool {
     let s = Rect::from_center_size(k.right(40.0).center(), vec2(36.0, 20.0));
     k.right(12.0);
     if sub.is_empty() { line(ui, k.0, label, font(13.5), TEXT, Align::Min); } else {
-        let m = k.0.center().y;
-        line(ui, Rect::from_center_size(pos2(k.0.center().x, m - 8.5), vec2(k.0.width(), 18.0)), label, font(13.5), TEXT, Align::Min);
-        line(ui, Rect::from_center_size(pos2(k.0.center().x, m + 8.5), vec2(k.0.width(), 18.0)), sub, font(12.0), DIM, Align::Min);
+        let g = ui.painter().layout(sub.into(), font(12.0), DIM, k.0.width()); let top = k.0.center().y - (18.0 + g.size().y) / 2.0;
+        line(ui, Rect::from_min_size(pos2(k.0.left(), top), vec2(k.0.width(), 18.0)), label, font(13.5), TEXT, Align::Min);
+        ui.painter().galley(pos2(k.0.left(), top + 18.0), g, DIM);
     }
     ui.painter().rect_filled(s, 6.0, if *on { GREEN } else { OFF });
     let x = if *on { s.right() - 17.0 } else { s.left() + 3.0 };

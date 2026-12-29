@@ -85,5 +85,8 @@ fn approves_only_what_was_seen() {
     let slow: Vec<_> = (0..12).filter_map(|_| TcpStream::connect(("127.0.0.1", port)).ok()).collect(); let t = Instant::now(); while t.elapsed().as_secs() < 11 { for mut c in &slow { let _ = c.write_all(&[0x16]); } std::thread::sleep(Duration::from_millis(150)); } let mut q = Phone::dial(port, &pin, Some(&me)); assert_eq!(q.hi(json!({ "hi": 1 }))["t"], "hello"); drop(q); drop(slow);
     // Прибраний телефон від'єднується одразу й більше не заходить.
     link::forget(&hex(&sha(&me.cert))).unwrap(); p.until(|v| v["t"] == "no"); std::thread::sleep(Duration::from_secs(1)); assert_eq!(Phone::dial(port, &pin, Some(&me)).hi(json!({ "hi": 1 }))["why"], "unknown");
+    // Вимкнули й одразу ввімкнули: порт і пошук у мережі працюють далі.
+    for _ in 0..3 { hub.stop(); hub.start(port).unwrap(); } std::thread::sleep(Duration::from_millis(1200)); assert_eq!(hub.port(), port); assert_eq!(Phone::dial(port, &pin, Some(&me)).hi(json!({ "hi": 1 }))["why"], "unknown");
+    s.send_to(&[b"KLATSF01".to_vec(), n.to_vec(), tag(b"klats-find")].concat(), ("127.0.0.1", port)).unwrap(); assert_eq!(s.recv_from(&mut b).unwrap().0, 26);
     hub.stop(); std::thread::sleep(Duration::from_millis(900)); assert!(TcpStream::connect(("127.0.0.1", port)).is_err()); let _ = std::fs::remove_dir_all(d);
 }

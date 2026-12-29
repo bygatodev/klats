@@ -105,6 +105,6 @@ for L in en uk; do
   xdotool type --delay 150 "$Q"; shot ask$S.png 1.2
   start $L 460 600 sound; shot small$S.png
   start $L 920 600 device; shot device$S.png
-  eval "$(xdotool getwindowgeometry --shell "$(w)")"; xdotool mousemove $((X + 1550)) $((Y + 36)) click 1; sleep .6; xdotool mousemove $((X + 540)) $((Y + $([ $L = uk ] && echo 728 || echo 670))) click 1; away; shot devices$S.png .6
+  eval "$(xdotool getwindowgeometry --shell "$(w)")"; xdotool mousemove $((X + 1550)) $((Y + 36)) click 1; sleep .6; xdotool mousemove $((X + 540)) $((Y + $([ $L = uk ] && echo 805 || echo 742))) click 1; away; shot devices$S.png .6
 done
 pkill -x klats; true

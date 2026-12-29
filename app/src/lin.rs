@@ -41,7 +41,7 @@ pub fn tray(act: Act, late: impl FnOnce() + Send + 'static) {
     });
 }
 /// Клац по сповіщенню відкриває вікно, якщо система це вміє.
-pub fn notify(title: &str, body: &str) {
+pub fn notify(title: &str, body: &str, id: String) {
     let Some(p) = klats_core::run::find("notify-send") else { return };
     static CLICK: OnceLock<bool> = OnceLock::new();
     let click = *CLICK.get_or_init(|| Command::new(&p).arg("--help").stdin(Stdio::null()).output().is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("--action")));
@@ -49,7 +49,7 @@ pub fn notify(title: &str, body: &str) {
     std::thread::spawn(move || {
         let mut c = Command::new(p); c.args(["-a", tr("Клац"), "-i", "gato.klats"]);
         if click { c.args(["--action", &format!("default={}", tr("Відкрити"))]); }
-        if let Ok(o) = c.args(["--", &title, &body]).stdin(Stdio::null()).stderr(Stdio::null()).output() { if click && String::from_utf8_lossy(&o.stdout).trim() == "default" { let _ = std::fs::write(klats_core::store::config_dir().join("show"), ""); } }
+        if let Ok(o) = c.args(["--", &title, &body]).stdin(Stdio::null()).stderr(Stdio::null()).output() { if click && String::from_utf8_lossy(&o.stdout).trim() == "default" { let _ = std::fs::write(klats_core::store::config_dir().join("show"), &id); } }
     });
 }
 fn auto() -> Option<PathBuf> { Some(std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".config")))?.join("autostart").join("gato.klats.desktop")) }

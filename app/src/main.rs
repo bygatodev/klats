@@ -47,7 +47,7 @@ fn main() {
     let hidden = has("--tray") && set.tray;
     if hidden { std::env::set_var("KLATS_HIDDEN", "1"); }
     let icon = egui::IconData { rgba: include_bytes!("../../assets/icon64.rgba").to_vec(), width: 64, height: 64 };
-    let mut v = egui::ViewportBuilder::default().with_title(tr("Клац")).with_inner_size([set.size[0] * set.zoom, set.size[1] * set.zoom]).with_min_inner_size([420.0, 320.0]).with_decorations(false).with_icon(icon).with_app_id("gato.klats");
+    let mut v = egui::ViewportBuilder::default().with_title(tr("Клац")).with_inner_size([set.size[0] * set.zoom, set.size[1] * set.zoom]).with_min_inner_size([ui::MIN.x * set.zoom, ui::MIN.y * set.zoom]).with_decorations(false).with_icon(icon).with_app_id("gato.klats");
     if hidden { v = v.with_visible(false); }
     if set.on_top { v = v.with_always_on_top(); }
     let opt = eframe::NativeOptions { viewport: v, centered: true, renderer: eframe::Renderer::Glow, persist_window: false, ..Default::default() };

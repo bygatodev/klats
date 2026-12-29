@@ -38,13 +38,15 @@ mod sys {
             // 2: разом із вмістом, який малює відеокарта (браузери, Electron).
             let i = [2, 0].into_iter().find_map(|f| paint(w, t, |m, _| { let _ = PrintWindow(h, m, PRINT_WINDOW_FLAGS(f)); }).filter(|i| !flat(i)));
             // Вікно не віддає вмісту: виводимо його наперед і знімаємо з екрана, а Клац на цю мить ховаємо.
-            let i = match i { Some(i) => i, None => { crate::win::hide(); let _ = SetForegroundWindow(h); std::thread::sleep(std::time::Duration::from_millis(400)); paint(w, t, |m, s| { let _ = BitBlt(m, 0, 0, w, t, Some(s), r.left, r.top, SRCCOPY); }).ok_or_else(bad)? } };
+            let i = match i { Some(i) => i, None => crate::win::unseen(|| { let _ = SetForegroundWindow(h); std::thread::sleep(std::time::Duration::from_millis(400)); paint(w, t, |m, s| { let _ = BitBlt(m, 0, 0, w, t, Some(s), r.left, r.top, SRCCOPY); }) }).ok_or_else(bad)? };
             let c = i.cut((f.left - r.left).max(0) as usize, (f.top - r.top).max(0) as usize, (f.right - f.left).max(0) as usize, (f.bottom - f.top).max(0) as usize); Ok(if c.empty() { i } else { c })
         }
     }
     /// Програма нічого не намалювала: суцільний колір.
     fn flat(i: &Image) -> bool { let a = &i.px[..4]; i.px.chunks_exact(4).step_by(97).all(|c| c == a) }
-    pub fn screen() -> Result<Image, String> { unsafe { let g = |i| GetSystemMetrics(i); let (x, y, w, h) = (g(SM_XVIRTUALSCREEN), g(SM_YVIRTUALSCREEN), g(SM_CXVIRTUALSCREEN), g(SM_CYVIRTUALSCREEN)); paint(w, h, |m, s| { let _ = BitBlt(m, 0, 0, w, h, Some(s), x, y, SRCCOPY); }).ok_or_else(|| "Не вдалося зняти екран.".into()) } }
+    /// with: разом із вікном Клаца.
+    pub fn screen(with: bool) -> Result<Image, String> { if with { snap() } else { crate::win::unseen(snap) } }
+    fn snap() -> Result<Image, String> { unsafe { let g = |i| GetSystemMetrics(i); let (x, y, w, h) = (g(SM_XVIRTUALSCREEN), g(SM_YVIRTUALSCREEN), g(SM_CXVIRTUALSCREEN), g(SM_CYVIRTUALSCREEN)); paint(w, h, |m, s| { let _ = BitBlt(m, 0, 0, w, h, Some(s), x, y, SRCCOPY); }).ok_or_else(|| "Не вдалося зняти екран.".into()) } }
     /// Завмерлий екран, на якому людина обводить потрібне.
     struct Pick { w: i32, h: i32, main: RECT, lit: HDC, dim: HDC, back: HDC, font: HFONT, hint: Vec<u16>, from: Option<POINT>, to: POINT, done: Option<Option<RECT>> }
     impl Pick {
@@ -81,8 +83,8 @@ mod sys {
         } LRESULT(0)
     }
     /// Людина обводить частину екрана. None: передумала.
-    pub fn area(hint: &str) -> Result<Option<Image>, String> {
-        let i = screen()?; let bad = || "Не вдалося зняти екран.".to_string();
+    pub fn area(hint: &str, with: bool) -> Result<Option<Image>, String> {
+        let i = screen(with)?; let bad = || "Не вдалося зняти екран.".to_string();
         unsafe {
             let g = |i| GetSystemMetrics(i); let (x, y, w, h) = (g(SM_XVIRTUALSCREEN), g(SM_YVIRTUALSCREEN), i.w as i32, i.h as i32);
             let s = GetDC(None); let info = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() }, ..Default::default() };

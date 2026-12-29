@@ -18,8 +18,39 @@ pub fn set_window(h: isize) {
     use windows::Win32::Graphics::Dwm::*;
     unsafe { let _ = DwmSetWindowAttribute(wnd(), DWMWA_WINDOW_CORNER_PREFERENCE, &DWMWCP_ROUND as *const _ as *const _, 4); }
 }
-/// Сховане вікно egui не малює, тому показуємо його напряму.
-pub fn show() { if WND.load(SeqCst) != 0 { unsafe { let _ = ShowWindow(wnd(), SW_SHOW); if IsIconic(wnd()).as_bool() { let _ = ShowWindow(wnd(), SW_RESTORE); } let _ = SetForegroundWindow(wnd()); } } }
+/// Сховане вікно egui не малює, тому показуємо його напряму. Windows не дає програмі з фону стати наперед звичайним способом,
+/// і вузьке вікно лишалося б за чужим розгорнутим: на мить робимо його «поверх усіх», це дозволено завжди.
+pub fn show() {
+    if WND.load(SeqCst) == 0 { return; }
+    unsafe {
+        let _ = ShowWindow(wnd(), SW_SHOW); if IsIconic(wnd()).as_bool() { let _ = ShowWindow(wnd(), SW_RESTORE); }
+        let pinned = GetWindowLongPtrW(wnd(), GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0; let f = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        if !pinned { let _ = SetWindowPos(wnd(), Some(HWND_TOPMOST), 0, 0, 0, 0, f); let _ = SetWindowPos(wnd(), Some(HWND_NOTOPMOST), 0, 0, 0, 0, f); }
+        // Windows дає стати наперед лише тому, хто щойно мав подію від людини. Клац по сповіщенню дістається Провіднику, тож надсилаємо собі порожню подію миші.
+        use windows::Win32::UI::Input::KeyboardAndMouse::{SendInput, INPUT, INPUT_MOUSE};
+        if GetForegroundWindow() != wnd() { SendInput(&[INPUT { r#type: INPUT_MOUSE, ..Default::default() }], std::mem::size_of::<INPUT>() as i32); }
+        let _ = SetForegroundWindow(wnd());
+    }
+}
+/// Повертає вікно на екран, якщо його край вийшов за робочу частину.
+pub fn keep_in() {
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+    unsafe {
+        let (mut r, mut m) = (RECT::default(), MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() });
+        if WND.load(SeqCst) == 0 || IsZoomed(wnd()).as_bool() || IsIconic(wnd()).as_bool() || GetWindowRect(wnd(), &mut r).is_err() || !GetMonitorInfoW(MonitorFromWindow(wnd(), MONITOR_DEFAULTTONEAREST), &mut m).as_bool() { return; }
+        let w = m.rcWork; let (x, y) = (r.left.min(w.right - (r.right - r.left)).max(w.left), r.top.min(w.bottom - (r.bottom - r.top)).max(w.top));
+        if (x, y) != (r.left, r.top) { let _ = SetWindowPos(wnd(), None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE); }
+    }
+}
+/// Знімає екран так, щоб Клаца на знімку не було, а на екрані він лишався. Старіша Windows цього не вміє: там вікно на мить ховається.
+pub fn unseen<T>(f: impl FnOnce() -> T) -> T {
+    use windows::Win32::Graphics::Dwm::DwmFlush; let wait = |ms| std::thread::sleep(std::time::Duration::from_millis(ms));
+    unsafe {
+        if WND.load(SeqCst) == 0 || !IsWindowVisible(wnd()).as_bool() { return f(); }
+        if SetWindowDisplayAffinity(wnd(), WDA_EXCLUDEFROMCAPTURE).is_ok() { let _ = DwmFlush(); wait(120); let r = f(); let _ = SetWindowDisplayAffinity(wnd(), WDA_NONE); return r; }
+        let _ = ShowWindow(wnd(), SW_HIDE); wait(450); let r = f(); show(); r
+    }
+}
 pub fn hide() { unsafe { let _ = ShowWindow(wnd(), SW_HIDE); } }
 
 // ---- значок біля годинника
@@ -39,7 +70,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, a: WPARAM, b: LPARAM) -> LRESULT
     let again = *AGAIN.get_or_init(|| RegisterWindowMessageW(w!("TaskbarCreated")));
     match m {
         TRAY => match b.0 as u32 & 0xffff {
-            WM_LBUTTONUP | NIN_BALLOONUSERCLICK => act("show"),
+            WM_LBUTTONUP => act("show"), NIN_BALLOONUSERCLICK => act("news"),
             WM_RBUTTONUP => if let Ok(p) = CreatePopupMenu() {
                 for (i, t) in [(1, tr("Відкрити")), (2, tr("Вставити команду")), (0, ""), (3, tr("Вийти"))] { let _ = AppendMenuW(p, if i == 0 { MF_SEPARATOR } else { MF_STRING }, i, &wide(t)); }
                 let mut c = POINT::default(); let _ = GetCursorPos(&mut c); let _ = SetForegroundWindow(h);
@@ -62,6 +93,8 @@ pub fn tray(f: Act) {
         RegisterClassW(&c);
         let Ok(h) = CreateWindowExW(Default::default(), w!("klats-tray"), w!("klats"), WS_OVERLAPPED, 0, 0, 0, 0, None, None, Some(i), None) else { return };
         ICON.store(h.0 as isize, SeqCst); add(h);
+        // Клац з правами адміністратора інакше не почує, що Провідник перезапустився, і значок зникне.
+        let _ = ChangeWindowMessageFilterEx(h, RegisterWindowMessageW(w!("TaskbarCreated")), MSGFLT_ALLOW, None);
         let mut m = MSG::default(); while GetMessageW(&mut m, None, 0, 0).as_bool() { let _ = TranslateMessage(&m); DispatchMessageW(&m); }
     });
 }

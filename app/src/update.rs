@@ -1,4 +1,4 @@
-//! Оновлення через GitHub. Програма бере з останнього релізу невеликий файл `klats-setup.sig`, де записано версію,
+//! Оновлення через GitHub. Програма бере з останнього релізу невеликий файл `Klats.sig`, де записано версію,
 //! розмір і відбиток інсталятора. Файл підписаний: підмінений інсталятор не запуститься, навіть якщо хтось отримає доступ до GitHub.
 use sha2::{Digest, Sha256};
 use std::io::Write;
@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 /// Адреса й ключ для перевірки в тестовій збірці задаються змінними під час компіляції.
 const BASE: &str = match option_env!("KLATS_TEST_BASE") { Some(b) => b, None => "https://github.com/bygatodev/klats/releases" };
 const KEY: &str = match option_env!("KLATS_TEST_KEY") { Some(k) => k, None => include_str!("../../assets/update.pub").trim_ascii() };
-/// Відкритий ключ автора: `assets/update.pub`. Таємний є лише в автора. Без ключа оновлення вимкнені.
+/// Відкриті ключі автора, основний і запасний, з програми «Підпис»: `assets/update.pub`. Таємні є лише в автора. Без них оновлення вимкнені.
 pub fn enabled() -> bool { !KEY.is_empty() }
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -35,10 +35,12 @@ fn parse(raw: &str, key: &str) -> Option<Info> {
     let raw = raw.trim().replace('\r', "");
     let at = raw.rfind("\nsig ")? + 1;
     let (body, sig) = (&raw[..at], raw[at + 4..].trim());
-    let key = ed25519_compact::PublicKey::from_slice(&hex(key)?).ok()?;
-    key.verify(body, &ed25519_compact::Signature::from_slice(&hex(sig)?).ok()?).ok()?;
+    let sig = ed25519_compact::Signature::from_slice(&hex(sig)?).ok()?;
+    if !key.split_whitespace().filter_map(|k| ed25519_compact::PublicKey::from_slice(&hex(k)?).ok()).any(|k| k.verify(body, &sig).is_ok()) { return None; }
     let mut it = body.lines();
-    if it.next()? != "klats-update 1" { return None; }
+    if it.next()? != "nas-update 1" { return None; }
+    // Назва всередині підпису: інсталятор іншої програми автора за Клац не видати.
+    let mut app = "";
     let mut i = Info { version: String::new(), size: 0, sha: vec![], uk: vec![], en: vec![] };
     for l in it {
         let Some((k, v)) = l.split_once(' ') else { continue };
@@ -46,12 +48,12 @@ fn parse(raw: &str, key: &str) -> Option<Info> {
             "version" => { number(v)?; i.version = v.into(); }
             "size" => i.size = v.parse().ok()?,
             "sha256" => i.sha = hex(v)?,
-            "uk" => i.uk.push(v.into()),
-            "en" => i.en.push(v.into()),
+            "app" => app = v,
+            "new" => match v.split_once(' ') { Some(("uk", t)) => i.uk.push(t.into()), Some(("en", t)) => i.en.push(t.into()), _ => { i.uk.push(v.into()); i.en.push(v.into()); } },
             _ => {}
         }
     }
-    (!i.version.is_empty() && i.sha.len() == 32 && (1..400 << 20).contains(&i.size)).then_some(i)
+    (app == "Klats" && !i.version.is_empty() && i.sha.len() == 32 && (1..400 << 20).contains(&i.size)).then_some(i)
 }
 /// Лише новіша за цю: старішу не підсунути, навіть підписану.
 pub fn newer(raw: &str) -> Option<Info> { parse(raw, KEY).filter(|i| number(&i.version) > number(VERSION)) }
@@ -59,7 +61,7 @@ pub fn newer(raw: &str) -> Option<Info> { parse(raw, KEY).filter(|i| number(&i.v
 /// Питає GitHub. `None` - встановлено найновішу версію.
 pub fn check() -> Result<Option<Info>, &'static str> {
     let mut b = vec![];
-    match get(&format!("{BASE}/latest/download/klats-setup.sig"), 64 << 10, &mut b, &mut |_| {}) {
+    match get(&format!("{BASE}/latest/download/Klats.sig"), 64 << 10, &mut b, &mut |_| {}) {
         Ok(()) => {}
         // Релізу або підпису ще немає.
         Err(404) => return Ok(None),
@@ -147,7 +149,7 @@ fn get(url: &str, max: u64, out: &mut dyn Write, step: &mut dyn FnMut(u64)) -> R
 mod tests {
     use super::*;
     #[test]
-    fn author_key_is_valid() { assert!(KEY.is_empty() || hex(KEY).and_then(|k| ed25519_compact::PublicKey::from_slice(&k).ok()).is_some()); }
+    fn author_keys_are_valid() { let k: Vec<&str> = KEY.split_whitespace().collect(); assert!(k.is_empty() || k.len() == 2 && k[0] != k[1]); for x in k { assert!(hex(x).and_then(|k| ed25519_compact::PublicKey::from_slice(&k).ok()).is_some()); } }
     fn signed(body: &str) -> (String, String) {
         let k = ed25519_compact::KeyPair::from_seed(ed25519_compact::Seed::new([7; 32]));
         let h = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
@@ -155,22 +157,24 @@ mod tests {
     }
     #[test]
     fn only_signed_descriptions_pass() {
-        let body = format!("klats-update 1\nversion 1.2.3\nsize 10\nsha256 {}\nuk Швидше\nen Faster\n", "ab".repeat(32));
+        let body = format!("nas-update 1\napp Klats\nversion 1.2.3\nfile Klats-setup-1.2.3.exe\nsize 10\nsha256 {}\nnew uk Швидше\nnew en Faster\n", "ab".repeat(32));
         let (raw, key) = signed(&body);
         let i = parse(&raw, &key).unwrap();
         assert_eq!((i.version.as_str(), i.size, i.uk[0].as_str(), i.en[0].as_str()), ("1.2.3", 10, "Швидше", "Faster"));
         // Windows-переноси та обрізані краї не заважають, а зміна хоч одного знака - так.
         assert!(parse(raw.replace('\n', "\r\n").trim(), &key).is_some());
-        for (a, b) in [("1.2.3", "1.2.4"), ("size 10", "size 11"), ("abab", "abac"), ("sig ", "sig 00")] { assert!(parse(&raw.replacen(a, b, 1), &key).is_none(), "{a}"); }
+        for (a, b) in [("1.2.3", "1.2.4"), ("size 10", "size 11"), ("abab", "abac"), ("sig ", "sig 00"), ("app Klats", "app Potik")] { assert!(parse(&raw.replacen(a, b, 1), &key).is_none(), "{a}"); }
         assert!(parse(&raw, KEY).is_none(), "без ключа не приймаємо нічого");
         assert!(parse("", &key).is_none() && parse("\nsig zz", &key).is_none());
-        let (bad, key) = signed("klats-update 1\nversion 1.2\nsize 10\n");
+        // Запасний ключ другим рядком, чужа програма того самого автора, пункт без мови.
+        assert!(parse(&raw, &format!("{}\r\n{key}\n", "11".repeat(32))).is_some()); assert!(parse(&signed(&body.replace("app Klats", "app Potik")).0, &key).is_none());
+        let i = parse(&signed(&body.replace("new en Faster", "new Просто")).0, &key).unwrap(); assert_eq!((i.uk.len(), i.en[0].as_str()), (2, "Просто"));
+        let (bad, key) = signed("nas-update 1\napp Klats\nversion 1.2\nsize 10\n");
         assert!(parse(&bad, &key).is_none());
     }
     #[test]
     fn versions_compare_as_numbers() {
         assert!(number("0.10.0") > number("0.9.9") && number("1.0.0") > number("0.99.99"));
         assert!(number("1.0") .is_none() && number("a.b.c").is_none() && number(VERSION).is_some());
-        assert!(KEY.is_empty() || hex(KEY).is_some_and(|k| k.len() == 32));
     }
 }

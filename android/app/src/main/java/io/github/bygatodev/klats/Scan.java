@@ -18,6 +18,7 @@ import java.util.List;
 @SuppressWarnings("deprecation") // Стара камера вчетверо простіша, а потрібен лише QR-код.
 public final class Scan extends Activity implements TextureView.SurfaceTextureListener {
     private Camera cam; private volatile boolean busy, done; private TextureView view;
+    @Override protected void attachBaseContext(android.content.Context c) { super.attachBaseContext(App.tongue(c)); }
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b); FrameLayout f = new FrameLayout(this); view = new TextureView(this); view.setSurfaceTextureListener(this); f.addView(view, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
         TextView t = new TextView(this); t.setText(R.string.aim); t.setTextColor(0xFFFFFFFF); t.setTextSize(16); t.setGravity(Gravity.CENTER); t.setBackgroundColor(0xB018191B); int p = (int) (20 * getResources().getDisplayMetrics().density); t.setPadding(p, p, p, 2 * p); f.addView(t, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM)); setContentView(f);

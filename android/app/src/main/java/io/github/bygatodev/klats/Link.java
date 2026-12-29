@@ -20,28 +20,34 @@ final class Link {
     /** n назва, p порт, f відбиток, a адреси, x адреса, яку додала людина. */
     final JSONObject pc;
     private final String token;
-    private volatile boolean alive = true, paired;
+    private volatile boolean alive = true, paired, resting;
     volatile boolean on; volatile String trouble = "", nonce = "";
     volatile JSONArray tasks = new JSONArray(); volatile JSONObject task; volatile String open = "";
-    private long count; private OutputStream out; private SSLSocket sock;
+    private long count; private volatile OutputStream out; private volatile SSLSocket sock;
     private final Object nap = new Object(); private boolean poked;
     private final ExecutorService send = Executors.newSingleThreadExecutor();
     interface Done { void done(boolean ok, String why); }
     private final Map<Integer, Done> wait = new ConcurrentHashMap<>(); private int next;
 
-    Link(JSONObject pc, String token) { this.pc = pc; this.token = token; paired = token == null; Thread t = new Thread(this::run, "klats"); t.setDaemon(true); t.start(); }
+    Link(JSONObject pc, String token) { this.pc = pc; this.token = token; paired = token == null; resting = paired && !App.me.back(); Thread t = new Thread(this::run, "klats"); t.setDaemon(true); t.start(); }
     boolean pairing() { return !paired; }
-    String name() { return pc.optString("n", "Klats"); }
+    /** Назва, яку дала людина, або назва комп'ютера. Двоє однакових відрізняються адресою. */
+    String name() { String s = plain(); for (Link l : App.me.links) if (l != this && l.plain().equals(s) && !pc.optString("last").isEmpty()) return s + " (" + pc.optString("last") + ")"; return s; }
+    private String plain() { return pc.optString("nick").isEmpty() ? pc.optString("n", "Klats") : pc.optString("nick"); }
+    int waits() { int n = 0; for (int i = 0; i < tasks.length(); i++) if (tasks.optJSONObject(i).optString("status").equals("not-run")) n++; return n; }
     void close() { alive = false; poke(); SSLSocket s = sock; if (s != null) new Thread(() -> quiet(s)).start(); send.shutdown(); }
     /** Мережа змінилася або людина відкрила вікно: пробуємо одразу. */
     void poke() { synchronized (nap) { poked = true; nap.notifyAll(); } }
+    /** Фон вимкнено, а вікно закрите: з'єднання рветься, потік спить без жодного будильника. */
+    void rest(boolean on) { if (resting == on) return; resting = on; if (on) { SSLSocket s = sock; if (s != null) new Thread(() -> quiet(s)).start(); } else poke(); }
     static void quiet(Closeable c) { try { if (c != null) c.close(); } catch (IOException e) { /* уже закрито */ } }
 
     private void run() {
         int[] rest = {2, 4, 8, 15, 30, 60}; int n = 0;
         while (alive) {
+            synchronized (nap) { while (resting && alive) { n = 0; if (!"unknown".equals(trouble)) trouble = ""; try { nap.wait(); } catch (InterruptedException e) { return; } } }
             long t = System.currentTimeMillis();
-            try { SSLSocket s = connect(); if (s != null) { sock = s; talk(s); } else if (trouble.isEmpty()) trouble = "far"; }
+            try { SSLSocket s = connect(); if (s != null) { sock = s; if (resting || !alive) continue; talk(s); } else if (trouble.isEmpty()) trouble = "far"; }
             catch (Refused e) { trouble = e.getMessage(); if (!paired) alive = false; }
             catch (Exception e) { if (!"unknown".equals(trouble)) trouble = "far"; }
             finally { boolean was = on; on = false; task = null; quiet(sock); sock = null; out = null; for (Integer k : new ArrayList<>(wait.keySet())) { Done d = wait.remove(k); if (d != null) App.me.main.post(() -> d.done(false, "far")); } if (was) App.me.main.post(() -> Keep.lost(this)); }
@@ -58,7 +64,7 @@ final class Link {
         InetSocketAddress f = find(port); return f == null ? null : dial(f.getAddress().getHostAddress(), f.getPort(), 2500);
     }
     private SSLSocket dial(String host, int port, int ms) {
-        Socket raw = new Socket(); if (!alive) return null;
+        Socket raw = new Socket(); if (!alive || resting) return null;
         try {
             raw.connect(new InetSocketAddress(host, port), ms); raw.setTcpNoDelay(true); raw.setSoTimeout(10_000);
             SSLContext c = SSLContext.getInstance("TLSv1.3"); c.init(new KeyManager[]{new Mine()}, new TrustManager[]{new Known(Keys.url(pc.optString("f")))}, null);
@@ -88,7 +94,7 @@ final class Link {
             byte[] ask = join("KLATSF01".getBytes(StandardCharsets.US_ASCII), n, Arrays.copyOf(Keys.sha("klats-find".getBytes(StandardCharsets.US_ASCII), f, n), 16)), want = join("KLATSR01".getBytes(StandardCharsets.US_ASCII), Arrays.copyOf(Keys.sha("klats-here".getBytes(StandardCharsets.US_ASCII), f, n), 16));
             Set<InetAddress> to = new LinkedHashSet<>(); to.add(InetAddress.getByName("255.255.255.255"));
             for (NetworkInterface i : Collections.list(NetworkInterface.getNetworkInterfaces())) if (i.isUp() && !i.isLoopback()) for (InterfaceAddress a : i.getInterfaceAddresses()) if (a.getBroadcast() != null) to.add(a.getBroadcast());
-            for (int k = 0; k < 3 && alive; k++) { for (InetAddress a : to) try { u.send(new DatagramPacket(ask, ask.length, a, port)); } catch (IOException e) { /* інша мережа */ }
+            for (int k = 0; k < 3 && alive && !resting; k++) { for (InetAddress a : to) try { u.send(new DatagramPacket(ask, ask.length, a, port)); } catch (IOException e) { /* інша мережа */ }
                 try { byte[] b = new byte[64]; DatagramPacket p = new DatagramPacket(b, b.length); u.receive(p); if (p.getLength() == 26 && Arrays.equals(Arrays.copyOf(b, 24), want)) return new InetSocketAddress(p.getAddress(), (b[24] & 255) << 8 | b[25] & 255); } catch (SocketTimeoutException e) { /* ще раз */ } }
         } catch (IOException | IllegalArgumentException e) { /* немає мережі */ }
         return null;

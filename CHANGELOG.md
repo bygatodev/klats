@@ -1,5 +1,19 @@
 # Changes
 
+## 0.11.1
+
+- Taking a picture of the screen no longer makes the Klats window vanish behind other windows. It stays in place and is simply not in the picture, and a switch puts it in when needed
+- A click on a notification brings Klats in front of other windows and opens that very task
+- Deleting a task from history deletes its results, output and attachments too. Settings show how much space the folder takes, clear the whole history and remove leftovers of tasks that are gone
+- Scale: Ctrl with + and - or the wheel changes it, Ctrl+0 brings back 100%. The window keeps a usable size and stays on the screen, and long texts in a narrow window wrap instead of being cut
+- History can be opened in a narrow window
+- The language can be chosen in the phone app too: system, Ukrainian or English. On a computer or phone in Ukrainian or Russian Klats starts in Ukrainian, in any other language in English
+- Several computers on one phone: those with waiting tasks come first, each can get its own name, and two with the same name differ by address
+- The phone app can be switched off: no connection, no notifications, nothing in the background. A button in the app and in its notification
+- With background work off, the phone connects only while the app is open
+- The mark "only reads" is stricter: a program started through a variable in PowerShell, and options of `sort` and `ss` that run or close something, are no longer marked as reading. `systemctl --user is-active` and the like no longer look like a change of the system
+- Switching phone approval off and on again quickly no longer leaves it silent
+
 ## 0.11.0
 
 - Klats on an Android phone: read the code and approve tasks when you are away from the computer. The connection is direct and encrypted, each run is confirmed with a fingerprint or PIN

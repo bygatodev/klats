@@ -56,10 +56,10 @@ impl ClientCertVerifier for Any {
 }
 struct Ticket { token: Vec<u8>, at: Instant, tries: u8 }
 /// Завдання черги, спільні для вікна й телефона: другого запуску того самого завдання бути не може.
-pub struct Hub { pub store: Mutex<Option<Store>>, pub lives: Mutex<HashMap<String, Shared>>, via: Via, wake: Wake, on_add: Box<dyn Fn(&Shared) + Send + Sync>, on_event: Box<dyn Fn(Happened) + Send + Sync>, ticket: Mutex<Option<Ticket>>, on: AtomicBool, crowd: Mutex<HashMap<IpAddr, usize>>, cache: Mutex<crate::store::Cache>, near: Mutex<HashMap<String, usize>>, port: AtomicUsize }
+pub struct Hub { pub store: Mutex<Option<Store>>, pub lives: Mutex<HashMap<String, Shared>>, via: Via, wake: Wake, on_add: Box<dyn Fn(&Shared) + Send + Sync>, on_event: Box<dyn Fn(Happened) + Send + Sync>, ticket: Mutex<Option<Ticket>>, on: AtomicBool, gen: AtomicUsize, crowd: Mutex<HashMap<IpAddr, usize>>, cache: Mutex<crate::store::Cache>, near: Mutex<HashMap<String, usize>>, port: AtomicUsize }
 pub enum Happened { Paired(String), Ran(String, String), Moved }
 impl Hub {
-    pub fn new(store: Option<Store>, via: Via, wake: Wake, on_add: impl Fn(&Shared) + Send + Sync + 'static, on_event: impl Fn(Happened) + Send + Sync + 'static) -> Arc<Self> { Arc::new(Hub { store: Mutex::new(store), lives: Default::default(), via, wake, on_add: Box::new(on_add), on_event: Box::new(on_event), ticket: Mutex::new(None), on: AtomicBool::new(false), crowd: Default::default(), cache: Default::default(), near: Default::default(), port: AtomicUsize::new(0) }) }
+    pub fn new(store: Option<Store>, via: Via, wake: Wake, on_add: impl Fn(&Shared) + Send + Sync + 'static, on_event: impl Fn(Happened) + Send + Sync + 'static) -> Arc<Self> { Arc::new(Hub { store: Mutex::new(store), lives: Default::default(), via, wake, on_add: Box::new(on_add), on_event: Box::new(on_event), ticket: Mutex::new(None), on: AtomicBool::new(false), gen: AtomicUsize::new(0), crowd: Default::default(), cache: Default::default(), near: Default::default(), port: AtomicUsize::new(0) }) }
     /// Живе завдання для запису черги. Замінене Claude починається наново, як і у вікні. Другим: чи було замінено.
     pub fn live(&self, e: &Entry) -> Option<(Shared, bool)> {
         let t = e.task.as_ref().ok()?; let st = self.store.lock().unwrap().clone()?; let mut m = self.lives.lock().unwrap(); let mut had = false;
@@ -71,7 +71,9 @@ impl Hub {
     /// Телефони, які зараз на зв'язку.
     pub fn near(&self) -> Vec<String> { self.near.lock().unwrap().iter().filter(|x| *x.1 > 0).map(|x| x.0.clone()).collect() }
     pub fn port(&self) -> u16 { self.port.load(SeqCst) as u16 }
-    pub fn stop(&self) { self.on.store(false, SeqCst); *self.ticket.lock().unwrap() = None; }
+    /// Чи працює ще той самий запуск: після вимкнення й нового ввімкнення старі потоки мають зупинитися.
+    fn alive(&self, g: usize) -> bool { self.on.load(SeqCst) && self.gen.load(SeqCst) == g }
+    pub fn stop(&self) { self.on.store(false, SeqCst); self.gen.fetch_add(1, SeqCst); *self.ticket.lock().unwrap() = None; }
     /// Адреса для телефона з одноразовим кодом. Показується QR-кодом або передається по кабелю.
     pub fn invite(&self) -> Res<String> {
         let (c, _) = own()?; let mut t = vec![0u8; 16]; getrandom::fill(&mut t).map_err(|e| e.to_string())?;
@@ -86,7 +88,9 @@ impl Hub {
     }
     /// Відкриває порт. Повторний виклик нічого не робить.
     pub fn start(self: &Arc<Self>, port: u16) -> Res<()> {
-        if self.on.swap(true, SeqCst) { return Ok(()); }
+        if self.on.swap(true, SeqCst) { return Ok(()); } let g = self.gen.load(SeqCst);
+        // Попередній запуск ще звільняє порт.
+        for _ in 0..20 { if self.port() == 0 { break; } std::thread::sleep(Duration::from_millis(50)); }
         #[allow(deprecated)] // Телефони ще не мають постквантового обміну, а новий постачальник важить більше за весь Клац.
         let r = (|| { let (c, k) = own()?; let l = TcpListener::bind(("0.0.0.0", port)).map_err(|e| format!("Не вдалося відкрити порт {port}: {e}"))?; l.set_nonblocking(true).map_err(|e| e.to_string())?;
             let p = Arc::new(rustls::crypto::ring::default_provider()); let mut s = ServerConfig::builder_with_provider(p.clone()).with_protocol_versions(&[&rustls::version::TLS13]).map_err(|e| e.to_string())?.with_client_cert_verifier(Arc::new(Any(p))).with_single_cert(vec![CertificateDer::from(c.clone())], PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(k))).map_err(|e| e.to_string())?;
@@ -94,24 +98,24 @@ impl Hub {
             s.send_tls13_tickets = 0; s.session_storage = Arc::new(rustls::server::NoServerSessionStorage {}); Ok::<_, String>((l, Arc::new(s), sha(&c))) })();
         let (l, s, id) = match r { Ok(x) => x, Err(e) => { self.on.store(false, SeqCst); return Err(e); } };
         let port = l.local_addr().map_or(port, |a| a.port()); self.port.store(port as usize, SeqCst);
-        let me = self.clone(); std::thread::spawn(move || { while me.on.load(SeqCst) { match l.accept() {
-            Ok((c, a)) => { let ip = a.ip(); if !close(ip) { continue; } { let mut m = me.crowd.lock().unwrap(); if m.values().sum::<usize>() >= CROWD || m.get(&ip).is_some_and(|n| *n >= EACH) { continue; } *m.entry(ip).or_default() += 1; } let (me, s) = (me.clone(), s.clone()); std::thread::spawn(move || { let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { if let Err(e) = me.serve(c, s) { if std::env::var_os("KLATS_LINK_LOG").is_some() { eprintln!("link: {e}"); } } })); let mut m = me.crowd.lock().unwrap(); if let Some(n) = m.get_mut(&ip) { *n -= 1; if *n == 0 { m.remove(&ip); } } }); }
+        let me = self.clone(); std::thread::spawn(move || { while me.alive(g) { match l.accept() {
+            Ok((c, a)) => { let ip = a.ip(); if !close(ip) { continue; } { let mut m = me.crowd.lock().unwrap(); if m.values().sum::<usize>() >= CROWD || m.get(&ip).is_some_and(|n| *n >= EACH) { continue; } *m.entry(ip).or_default() += 1; } let (me, s) = (me.clone(), s.clone()); std::thread::spawn(move || { let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { if let Err(e) = me.serve(c, s, g) { if std::env::var_os("KLATS_LINK_LOG").is_some() { eprintln!("link: {e}"); } } })); let mut m = me.crowd.lock().unwrap(); if let Some(n) = m.get_mut(&ip) { *n -= 1; if *n == 0 { m.remove(&ip); } } }); }
             Err(_) => std::thread::sleep(Duration::from_millis(150)),
         } } me.port.store(0, SeqCst); });
-        let me = self.clone(); std::thread::spawn(move || { if let Ok(u) = UdpSocket::bind(("0.0.0.0", port)) { let _ = u.set_read_timeout(Some(Duration::from_millis(700))); let mut b = [0u8; 64]; while me.on.load(SeqCst) { if let Ok((n, a)) = u.recv_from(&mut b) { if close(a.ip()) { if let Some(r) = here(&b[..n], &id, port) { let _ = u.send_to(&r, a); } } } } } });
+        let me = self.clone(); std::thread::spawn(move || { let u = (0..20).find_map(|_| UdpSocket::bind(("0.0.0.0", port)).ok().or_else(|| { std::thread::sleep(Duration::from_millis(100)); None })); if let Some(u) = u { let _ = u.set_read_timeout(Some(Duration::from_millis(700))); let mut b = [0u8; 64]; while me.alive(g) { if let Ok((n, a)) = u.recv_from(&mut b) { if close(a.ip()) { if let Some(r) = here(&b[..n], &id, port) { let _ = u.send_to(&r, a); } } } } } });
         Ok(())
     }
     fn queue(&self) -> Vec<Entry> { let s = self.store.lock().unwrap().clone(); s.map(|s| s.scan_with(Place::Inbox, &mut self.cache.lock().unwrap())).unwrap_or_default() }
-    fn serve(self: &Arc<Self>, c: TcpStream, s: Arc<ServerConfig>) -> Res<()> {
+    fn serve(self: &Arc<Self>, c: TcpStream, s: Arc<ServerConfig>, g: usize) -> Res<()> {
         let e = |e: std::io::Error| e.to_string(); c.set_nonblocking(false).map_err(e)?; let _ = c.set_nodelay(true); c.set_read_timeout(Some(Duration::from_millis(250))).map_err(e)?; c.set_write_timeout(Some(Duration::from_secs(15))).map_err(e)?;
         // Хто не назвався за десять секунд, того від'єднуємо ззовні: інакше повільне з'єднання тримало б місце скільки завгодно.
         let known = Arc::new(AtomicBool::new(false)); { let (k, c) = (known.clone(), c.try_clone().map_err(e)?); std::thread::spawn(move || { for _ in 0..50 { std::thread::sleep(Duration::from_millis(200)); if k.load(SeqCst) { return; } } let _ = c.shutdown(std::net::Shutdown::Both); }); }
         let mut w = Wire { t: rustls::StreamOwned::new(ServerConnection::new(s).map_err(|e| e.to_string())?, c), b: vec![], heard: Instant::now() };
-        let t0 = Instant::now(); let hi = loop { if t0.elapsed() > Duration::from_secs(10) || !self.on.load(SeqCst) { return Err("late".into()); } if let Some(v) = w.read(16 * 1024)? { break v; } };
+        let t0 = Instant::now(); let hi = loop { if t0.elapsed() > Duration::from_secs(10) || !self.alive(g) { return Err("late".into()); } if let Some(v) = w.read(16 * 1024)? { break v; } };
         let cert = hex(&sha(w.t.conn.peer_certificates().and_then(|c| c.first()).ok_or("no cert")?));
         let phone = match self.greet(&hi, &cert) { Ok(p) => p, Err(e) => { let _ = w.send(&json!({ "t": "no", "why": e })); return Err(e.into()); } };
         known.store(true, SeqCst); *self.near.lock().unwrap().entry(cert.clone()).or_default() += 1; let _ = change(|v| if let Some(p) = v.iter_mut().find(|p| p.cert == cert) { p.seen = now("%Y-%m-%d %H:%M"); }); (self.wake)();
-        let r = self.talk(&mut w, &phone); if let Some(n) = self.near.lock().unwrap().get_mut(&cert) { *n = n.saturating_sub(1); } (self.wake)(); r
+        let r = self.talk(&mut w, &phone, g); if let Some(n) = self.near.lock().unwrap().get_mut(&cert) { *n = n.saturating_sub(1); } (self.wake)(); r
     }
     fn greet(&self, v: &Value, cert: &str) -> Result<Phone, &'static str> {
         if let Some(t) = v["pair"].as_str() {
@@ -122,11 +126,11 @@ impl Hub {
         }
         phones().into_iter().find(|p| p.cert == cert).ok_or("unknown")
     }
-    fn talk(&self, w: &mut Wire, phone: &Phone) -> Res<()> {
+    fn talk(&self, w: &mut Wire, phone: &Phone, g: usize) -> Res<()> {
         let nonce = crate::random()?; w.send(&json!({ "t": "hello", "pc": machine_name(), "version": env!("CARGO_PKG_VERSION"), "nonce": nonce, "addrs": homes(), "port": self.port() }))?;
         let (mut list, mut open, mut last, mut count, mut looked, mut beat) = (String::new(), None::<String>, String::new(), 0u64, None::<Instant>, Instant::now());
         loop {
-            if !self.on.load(SeqCst) { return Ok(()); }
+            if !self.alive(g) { return Ok(()); }
             if let Some(v) = w.read(MOST)? {
                 let id = v["id"].as_str().unwrap_or("").to_string(); let mut ack = |r: Result<(), String>| w.send(&json!({ "t": "ack", "n": v["n"], "ok": r.is_ok(), "why": r.err().unwrap_or_default() }));
                 match v["t"].as_str().unwrap_or("") {

@@ -16,6 +16,7 @@ import android.net.Uri;
 import android.os.*;
 import android.provider.Settings;
 import android.security.keystore.UserNotAuthenticatedException;
+import android.text.InputFilter;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.view.*;
@@ -27,18 +28,27 @@ import java.util.*;
 /** Одне вікно: список завдань, завдання з кодом, пара з комп'ютером, налаштування. */
 public final class Main extends Activity {
     static final int BG = 0xFF17181A, PANEL = 0xFF212326, SOFT = 0xFF33363B, EDGE = 0xFF6B6F77, TEXT = 0xFFF3F4F5, DIM = 0xFFB0B4BB, BLUE = 0xFF5AA2F5, GREEN = 0xFF25C98B, RED = 0xFFFF7A85, GOLD = 0xFFF5A65B, CODE = 0xFF101113;
-    private LinearLayout page, bottom, top; private ImageButton home; private ScrollView scroll; private TextView title; private ImageButton gear; private String screen = "list";
+    private LinearLayout page, bottom, top; private ImageButton home; private ScrollView scroll; private TextView title; private ImageButton gear, power; private String screen = "list";
     private Link link; private String id = "", body = ""; private JSONObject view; private boolean warned, typing; private long fresh; private int asked = -2;
     private final Map<String, EditText> fields = new HashMap<>(); private final Map<String, String> picks = new HashMap<>(); private final List<LinearLayout> spots = new ArrayList<>(); private LinearLayout head; private final List<Card> cards = new ArrayList<>(); private final Map<Integer, Boolean> wish = new HashMap<>(); private final Set<Integer> unfold = new HashSet<>(); private final Map<Integer, String> drawn = new HashMap<>();
 
+    @Override protected void attachBaseContext(Context c) { super.attachBaseContext(App.tongue(c)); }
+    /** Мова: система, українська, англійська, як у Клаці на комп'ютері. */
+    private void tongues() {
+        say(page, getString(R.string.lang), 14, DIM, 18); LinearLayout r = row(); String now = App.me.prefs().getString("lang", ""); String[][] v = {{"", getString(R.string.lang_sys)}, {"uk", "Українська"}, {"en", "English"}};
+        for (String[] l : v) { Button b = btn(l[1], now.equals(l[0]) ? 1 : 2, () -> { if (!now.equals(l[0])) { App.me.speak(l[0]); recreate(); } }); b.setSingleLine(true); b.setPadding(dp(4), dp(12), dp(4), dp(12)); b.setTextSize(14); LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -2, 1); if (l != v[0]) p.leftMargin = dp(8); r.addView(b, p); }
+        add(page, r, 8);
+    }
+    @Override protected void onSaveInstanceState(Bundle b) { super.onSaveInstanceState(b); b.putString("screen", screen.equals("settings") ? "settings" : "list"); }
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b); if (Build.VERSION.SDK_INT >= 31) getWindow().setHideOverlayWindows(true);
         LinearLayout root = col(); root.setBackgroundColor(BG); LinearLayout bar = row(); bar.setPadding(dp(4), dp(4), dp(4), 0); home = new ImageButton(this); home.setImageResource(R.drawable.back); home.setBackground(null); home.setDefaultFocusHighlightEnabled(false); home.setContentDescription(getString(R.string.back)); home.setPadding(dp(12), dp(12), dp(12), dp(12)); home.setOnClickListener(v -> back()); bar.addView(home, dp(48), dp(48)); title = text("", 19, TEXT, true); title.setPadding(dp(8), 0, 0, 0); bar.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        power = new ImageButton(this); power.setImageResource(R.drawable.power); power.setBackground(null); power.setDefaultFocusHighlightEnabled(false); power.setContentDescription(getString(R.string.off)); power.setPadding(dp(12), dp(12), dp(12), dp(12)); power.setOnClickListener(v -> off()); bar.addView(power, dp(48), dp(48));
         gear = new ImageButton(this); gear.setImageResource(R.drawable.gear); gear.setBackground(null); gear.setDefaultFocusHighlightEnabled(false); gear.setContentDescription(getString(R.string.settings)); gear.setPadding(dp(12), dp(12), dp(12), dp(12)); gear.setOnClickListener(v -> go("settings")); bar.addView(gear, dp(48), dp(48)); root.addView(bar); top = col(); top.setPadding(dp(12), 0, dp(12), dp(8)); root.addView(top);
         scroll = new ScrollView(this); scroll.setFillViewport(false); scroll.setClipToPadding(false); page = col(); page.setFocusableInTouchMode(true); page.setDescendantFocusability(ViewGroup.FOCUS_BEFORE_DESCENDANTS); page.setDefaultFocusHighlightEnabled(false); page.setPadding(dp(12), dp(2), dp(12), dp(12)); scroll.addView(page); root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1)); bottom = col(); bottom.setPadding(dp(12), dp(7), dp(12), dp(9)); root.addView(bottom); setContentView(root);
         root.setOnApplyWindowInsetsListener((v, i) -> { if (Build.VERSION.SDK_INT >= 30) { Insets s = i.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime()); v.setPadding(s.left, s.top, s.right, s.bottom); } else v.setPadding(i.getSystemWindowInsetLeft(), i.getSystemWindowInsetTop(), i.getSystemWindowInsetRight(), i.getSystemWindowInsetBottom()); return i; });
         if (Build.VERSION.SDK_INT >= 33) getOnBackInvokedDispatcher().registerOnBackInvokedCallback(0, this::back);
-        if (!App.me.links.isEmpty()) Keep.start(this); draw(); if (b == null) take(getIntent());
+        if (!App.me.links.isEmpty()) Keep.start(this); if (b != null) screen = b.getString("screen", "list"); draw(); if (b == null) take(getIntent());
     }
     @Override protected void onNewIntent(Intent i) { super.onNewIntent(i); take(i); }
     private void take(Intent i) {
@@ -111,15 +121,19 @@ public final class Main extends Activity {
     private String why(String s) { switch (s) { case "changed": return getString(R.string.w_changed); case "sign": case "key": return getString(R.string.w_sign); case "busy": return getString(R.string.w_busy); case "gone": return getString(R.string.w_gone); case "far": return getString(R.string.w_far); case "code": return getString(R.string.w_code); case "unknown": return getString(R.string.w_unknown); case "started": return getString(R.string.w_started); case "risk": return getString(R.string.w_risk); default: return s.isEmpty() ? getString(R.string.w_far) : s; } }
 
     // ---- екрани
-    private void draw() { drawn.clear(); body = ""; spots.clear(); fields.clear(); picks.clear(); unfold.clear(); page.removeAllViews(); top.removeAllViews(); top.setVisibility(screen.equals("task") ? View.VISIBLE : View.GONE); home.setVisibility(screen.equals("list") ? View.GONE : View.VISIBLE); bottom.removeAllViews(); bottom.setVisibility(View.GONE); gear.setVisibility(screen.equals("list") ? View.VISIBLE : View.GONE); refresh(); }
+    private void draw() { drawn.clear(); body = ""; spots.clear(); fields.clear(); picks.clear(); unfold.clear(); page.removeAllViews(); top.removeAllViews(); top.setVisibility(screen.equals("task") ? View.VISIBLE : View.GONE); power.setVisibility(View.GONE); home.setVisibility(screen.equals("list") ? View.GONE : View.VISIBLE); bottom.removeAllViews(); bottom.setVisibility(View.GONE); gear.setVisibility(screen.equals("list") ? View.VISIBLE : View.GONE); refresh(); }
+    /** Повністю вимикає: зв'язок закрито, сповіщень немає, доки вікно не відкриють знову. */
+    private void off() { ask(getString(R.string.off_q), getString(R.string.off_text)).setNegativeButton(R.string.no, null).setPositiveButton(R.string.off, (d, w) -> { if (link != null) { link.look(""); link = null; id = ""; } App.me.quit(); finishAndRemoveTask(); }).show(); }
+    private void backCard() { if (App.me.back()) return; LinearLayout c = card(page); say(c, getString(R.string.back_off), 13.5f, DIM, 0); add(c, btn(getString(R.string.back_on), 1, () -> App.me.back(true)), 8); }
     /** Нові дані від комп'ютера. */
     void refresh() { switch (screen) { case "task": task(); break; case "settings": settings(); break; default: list(); } }
     private void list() {
-        title.setText(R.string.app); title.setTextSize(21); title.setTextColor(TEXT); title.setPadding(dp(8), 0, 0, 0); page.removeAllViews(); List<Link> v = App.me.links; if (v.isEmpty()) { welcome(); return; } int n = 0;
+        title.setText(R.string.app); title.setTextSize(21); title.setTextColor(TEXT); title.setPadding(dp(8), 0, 0, 0); page.removeAllViews(); List<Link> v = App.me.links; power.setVisibility(v.isEmpty() || !App.me.back() ? View.GONE : View.VISIBLE); if (v.isEmpty()) { welcome(); return; } int n = 0; backCard();
+        // Спершу комп'ютери, де щось чекає на людину, далі решта на зв'язку, наприкінці ті, яких немає.
+        v = new ArrayList<>(v); v.sort(Comparator.comparingInt(l -> l.on ? l.waits() > 0 ? 0 : 1 : 2)); boolean many = v.size() > 1;
         for (Link l : v) {
-            LinearLayout r = row(); r.addView(dot(l.on ? GREEN : 0xFF868A92)); r.addView(text(l.name() + (l.on ? "" : ", " + (l.trouble.equals("unknown") ? getString(R.string.removed) : getString(R.string.looking))), 14, DIM, false)); add(page, r, 8);
+            LinearLayout r = row(); r.addView(dot(l.on ? GREEN : 0xFF868A92)); r.addView(text(l.name() + (l.on ? "" : ", " + (l.trouble.equals("unknown") ? getString(R.string.removed) : getString(R.string.looking))), many ? 15 : 14, many && l.on ? TEXT : DIM, many && l.on)); add(page, r, many ? 14 : 8);
             if (l.trouble.equals("unknown")) { add(page, btn(getString(R.string.forget), 1, () -> { App.me.drop(l); draw(); }), 8); continue; }
-            if (!l.on && l.tasks.length() == 0) say(page, getString(R.string.far_help), 13.5f, DIM, 6);
             for (int i = 0; i < l.tasks.length(); i++) {
                 JSONObject t = l.tasks.optJSONObject(i); n++; String st = t.optString("status"); int hue = hue(st), all = t.optInt("steps"); LinearLayout c = col(); add(page, c, 6); c.setPadding(dp(14), dp(11), dp(14), dp(11)); c.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33808890), strip(hue, true, 34), null)); c.setAlpha(l.on ? 1f : .55f); c.setOnClickListener(x -> show(l, t.optString("id")));
                 LinearLayout h = row(); h.addView(dot(hue)); TextView name = text(t.optString("title"), 15.5f, TEXT, st.equals("not-run")); name.setSingleLine(true); name.setEllipsize(TextUtils.TruncateAt.END); h.addView(name, new LinearLayout.LayoutParams(0, -2, 1)); TextView when = text(ago(t.optLong("time")), 12.5f, 0xFF868A92, false); when.setPadding(dp(8), 0, 0, 0); h.addView(when); c.addView(h);
@@ -127,7 +141,7 @@ public final class Main extends Activity {
                 TextView u = text("", 13, DIM, false); u.setText(ss); u.setPadding(dp(19), dp(3), 0, 0); c.addView(u);
             }
         }
-        boolean on = false; for (Link l : v) on |= l.on; if (n == 0 && on) { say(page, getString(R.string.empty), 15, DIM, 24); } if (asked != 1) { asked = 1; rights(); }
+        boolean on = false; for (Link l : v) on |= l.on; if (n == 0 && !on) say(page, getString(R.string.far_help), 13.5f, DIM, 10); if (n == 0 && on) { say(page, getString(R.string.empty), 15, DIM, 24); } if (asked != 1) { asked = 1; rights(); }
     }
     private void welcome() {
         say(page, getString(R.string.hello), 15, DIM, 8); LinearLayout c = card(page); say(c, getString(R.string.how), 15, TEXT, 0);
@@ -156,16 +170,19 @@ public final class Main extends Activity {
     private void settings() {
         View f = getCurrentFocus(); if (f instanceof EditText) return; title.setText(R.string.settings); title.setTextSize(19); title.setTextColor(TEXT); title.setPadding(0, 0, 0, 0); page.removeAllViews();
         for (Link l : App.me.links) { LinearLayout c = card(page); c.addView(text(l.name(), 16, TEXT, true)); say(c, l.on ? getString(R.string.near, l.pc.optString("last"), l.pc.optString("v")) : why(l.trouble), 13.5f, l.on ? GREEN : DIM, 3);
+            say(c, getString(R.string.nick), 13.5f, DIM, 10); EditText nick = field(l.pc.optString("n", "Klats"), l.pc.optString("nick"), false); nick.setFilters(new InputFilter[]{new InputFilter.LengthFilter(30)}); add(c, nick, 6);
             say(c, getString(R.string.extra), 13.5f, DIM, 10); EditText e = field("100.64.0.5", l.pc.optString("x"), false); e.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI); add(c, e, 6);
-            pair2(c, btn(getString(R.string.save), 1, () -> { String s = e.getText().toString().trim(); if (!s.isEmpty() && !s.matches("[A-Za-z0-9._:-]{1,100}")) { toast(getString(R.string.bad_addr)); return; } try { l.pc.put("x", s); } catch (JSONException x) { return; } App.me.save(); hideKeys(); l.poke(); toast(getString(R.string.saved)); }), btn(getString(R.string.forget), 2, () -> ask(getString(R.string.forget_q, l.name()), getString(R.string.forget_text)).setNegativeButton(R.string.no, null).setPositiveButton(R.string.forget, (d, w) -> { App.me.drop(l); if (App.me.links.isEmpty()) go("list"); else { page.removeAllViews(); settings(); } }).show())); }
+            pair2(c, btn(getString(R.string.save), 1, () -> { String s = e.getText().toString().trim(); if (!s.isEmpty() && !s.matches("[A-Za-z0-9._:-]{1,100}")) { toast(getString(R.string.bad_addr)); return; } try { l.pc.put("x", s).put("nick", nick.getText().toString().trim()); } catch (JSONException x) { return; } App.me.save(); hideKeys(); l.poke(); App.me.changed(); toast(getString(R.string.saved)); }), btn(getString(R.string.forget), 2, () -> ask(getString(R.string.forget_q, l.name()), getString(R.string.forget_text)).setNegativeButton(R.string.no, null).setPositiveButton(R.string.forget, (d, w) -> { App.me.drop(l); if (App.me.links.isEmpty()) go("list"); else { page.removeAllViews(); settings(); } }).show())); }
         add(page, btn(getString(R.string.scan_more), 1, this::scan), 14); add(page, btn(getString(R.string.paste), 2, this::paste), 8);
-        if (!getSystemService(NotificationManager.class).areNotificationsEnabled()) { say(page, getString(R.string.no_notes), 14, GOLD, 16); add(page, btn(getString(R.string.allow_notes), 1, () -> startActivity(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName()))), 8); }
-        if (!getSystemService(PowerManager.class).isIgnoringBatteryOptimizations(getPackageName())) { say(page, getString(R.string.sleepy), 14, DIM, 16); add(page, btn(getString(R.string.allow_sleep), 1, () -> { try { startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)); } catch (ActivityNotFoundException e) { startActivity(new Intent(Settings.ACTION_SETTINGS)); } }), 8); }
+        if (App.me.back()) { if (!App.me.links.isEmpty()) { say(page, getString(R.string.back_text), 14, DIM, 16); add(page, btn(getString(R.string.off), 1, this::off), 8); } } else backCard();
+        if (App.me.back() && !getSystemService(NotificationManager.class).areNotificationsEnabled()) { say(page, getString(R.string.no_notes), 14, GOLD, 16); add(page, btn(getString(R.string.allow_notes), 1, () -> startActivity(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName()))), 8); }
+        if (App.me.back() && !getSystemService(PowerManager.class).isIgnoringBatteryOptimizations(getPackageName())) { say(page, getString(R.string.sleepy), 14, DIM, 16); add(page, btn(getString(R.string.allow_sleep), 1, () -> { try { startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)); } catch (ActivityNotFoundException e) { startActivity(new Intent(Settings.ACTION_SETTINGS)); } }), 8); }
+        tongues();
         String v = ""; try { v = getPackageManager().getPackageInfo(getPackageName(), 0).versionName; } catch (PackageManager.NameNotFoundException e) { /* себе завжди знайдемо */ } say(page, getString(R.string.about, v), 13, DIM, 22);
     }
 
     // ---- завдання
-    private void show(Link l, String t) { leaving = false; link = l; id = t; warned = false; view = null; moved = -1; cards.clear(); wish.clear(); l.look(t); go("task"); }
+    private void show(Link l, String t) { leaving = false; if (link != null && link != l) link.look(""); link = l; id = t; warned = false; view = null; moved = -1; cards.clear(); wish.clear(); l.look(t); go("task"); }
     private void task() {
         title.setText(link == null ? "" : link.name()); title.setTextSize(15); title.setTextColor(DIM); title.setPadding(0, 0, 0, 0); if (link == null) { go("list"); return; } JSONObject v = link.task;
         if (v != null && v.optString("t").equals("gone")) { if (!leaving) toast(getString(R.string.w_gone)); leaving = false; back(); return; }
@@ -223,7 +240,7 @@ public final class Main extends Activity {
         TextView say = text(getString(R.string.write), 14, 0xFF868A92, false); say.setSingleLine(true); say.setEllipsize(TextUtils.TruncateAt.END); say.setGravity(Gravity.CENTER_VERTICAL); say.setBackground(shape(CODE, EDGE, 8)); say.setPadding(dp(11), 0, dp(8), 0); say.setOnClickListener(tapped -> note());
         Button away = btn(getString(R.string.away), done ? 0 : 1, () -> simple("away", null)), main = null, other;
         if (done) { main = away; other = hand0(steps) ? null : btn(getString(R.string.again), 1, run); }
-        else { other = touched ? away : btn(getString(R.string.decline), 2, () -> ask(getString(R.string.decline_q), getString(R.string.decline_text)).setNegativeButton(R.string.no, null).setPositiveButton(R.string.decline, (d, w) -> simple("decline", null)).show()); if (!hand) { main = btn(getString(!touched ? n > 1 ? R.string.run_all : R.string.run : R.string.go_on, at + 1), 0, run); main.setEnabled(!hold); main.setAlpha(hold ? .5f : 1f); } }
+        else { other = touched ? away : btn(getString(R.string.decline), 2, this::decline); if (!hand) { main = btn(getString(!touched ? n > 1 ? R.string.run_all : R.string.run : R.string.go_on, at + 1), 0, run); main.setEnabled(!hold); main.setAlpha(hold ? .5f : 1f); } }
         LinearLayout l = row(); LinearLayout.LayoutParams w = new LinearLayout.LayoutParams(0, dp(46), 1); l.addView(say, w); for (Button b1 : new Button[]{other, main}) if (b1 != null) { b1.setTextSize(14); b1.setSingleLine(true); b1.setPadding(dp(12), 0, dp(12), 0); b1.setMinHeight(0); b1.setMinWidth(0); b1.setMinimumWidth(0); LinearLayout.LayoutParams q1 = new LinearLayout.LayoutParams(-2, dp(46)); q1.leftMargin = dp(6); l.addView(b1, q1); } add(bottom, l, 0);
     }
     private static boolean hand0(JSONArray v) { for (int i = 0; i < v.length(); i++) if (!v.optJSONObject(i).optBoolean("hand")) return false; return true; }
@@ -236,7 +253,9 @@ public final class Main extends Activity {
     private void result(boolean ok, String w) { if (isDestroyed()) return; hideKeys(); if (!ok) toast(why(w)); warned = false; drawn.remove(-1); refresh(); }
     private void simple(String t, String text) { boolean out = t.equals("decline") || t.equals("away"); Link l = link; String now = id; leaving = out; try { JSONObject v = new JSONObject().put("t", t).put("id", id); if (text != null) v.put("text", text); link.ask(v, (ok, w) -> { if (!ok) leaving = false; if (ok && out) { leave(l, now); toast(getString(t.equals("away") ? R.string.put_away : R.string.st_declined)); } else result(ok, w); }); } catch (JSONException e) { throw new IllegalStateException(e); } }
     private void mark(String t, int i) { try { link.ask(new JSONObject().put("t", t).put("id", id).put("step", i), this::result); } catch (JSONException e) { throw new IllegalStateException(e); } }
-    private void note() { EditText e = field(getString(R.string.write_hint), "", false); e.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES); e.setMinLines(3); e.setGravity(Gravity.TOP); FrameLayout f = new FrameLayout(this); f.setPadding(dp(20), dp(8), dp(20), 0); f.addView(e); ask(getString(R.string.write), getString(R.string.write_text)).setView(f).setNegativeButton(R.string.no, null).setPositiveButton(R.string.send, (d, w) -> { String s = e.getText().toString().trim(); if (!s.isEmpty()) simple("ask", s); }).show(); }
+    /** Поки вікно відкрите, сповіщення могло перемкнути на інше завдання чи комп'ютер: тоді нічого не робимо. */
+    private void decline() { Link l = link; String now = id; ask(getString(R.string.decline_q), getString(R.string.decline_text)).setNegativeButton(R.string.no, null).setPositiveButton(R.string.decline, (d, w) -> { if (showing(l, now)) simple("decline", null); }).show(); }
+    private void note() { Link l = link; String now = id; EditText e = field(getString(R.string.write_hint), "", false); e.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES); e.setMinLines(3); e.setGravity(Gravity.TOP); FrameLayout f = new FrameLayout(this); f.setPadding(dp(20), dp(8), dp(20), 0); f.addView(e); ask(getString(R.string.write), getString(R.string.write_text)).setView(f).setNegativeButton(R.string.no, null).setPositiveButton(R.string.send, (d, w) -> { String s = e.getText().toString().trim(); if (!s.isEmpty() && showing(l, now)) simple("ask", s); }).show(); }
     /** Запуск і відповідь програмі: спершу відбиток пальця або PIN-код, потім підпис саме того тексту, що на екрані. */
     private void approve(String kind, int step, String text, boolean secret) {
         hideKeys(); moved = -1; JSONObject a = new JSONObject(); Link l = link; boolean sure = warned; String was = l.nonce;
@@ -247,6 +266,6 @@ public final class Main extends Activity {
         String name = ""; try { name = new JSONObject(body).optString("title"); } catch (JSONException e) { /* назва лише для вікна */ }
         BiometricPrompt.Builder b = new BiometricPrompt.Builder(this).setTitle(getString(R.string.confirm)).setSubtitle(getString(R.string.on_pc, l.name())).setDescription(name).setConfirmationRequired(true);
         if (Build.VERSION.SDK_INT >= 30) b.setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG | BiometricManager.Authenticators.DEVICE_CREDENTIAL); else b.setDeviceCredentialAllowed(true);
-        b.build().authenticate(new CancellationSignal(), getMainExecutor(), new BiometricPrompt.AuthenticationCallback() { @Override public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult r) { go.run(); } @Override public void onAuthenticationError(int c, CharSequence m) { if (c != BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED && c != BiometricPrompt.BIOMETRIC_ERROR_CANCELED) toast(m.toString()); } });
+        App.me.asking = true; b.build().authenticate(new CancellationSignal(), getMainExecutor(), new BiometricPrompt.AuthenticationCallback() { @Override public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult r) { App.me.asking = false; go.run(); } @Override public void onAuthenticationError(int c, CharSequence m) { App.me.asking = false; if (c != BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED && c != BiometricPrompt.BIOMETRIC_ERROR_CANCELED) toast(m.toString()); } });
     }
 }

@@ -114,4 +114,13 @@
     <string name="your_step">Step %1$d waits for you</string>
     <string name="steps_big">Steps: %1$d</string>
     <string name="did_of">%1$d of %2$d done.</string>
+    <string name="off">Switch off</string>
+    <string name="off_q">Switch Klats off on this phone?</string>
+    <string name="off_text">The connection closes, there are no notifications and nothing works in the background. When you open the app again, it connects, and one button brings background work back.</string>
+    <string name="back_off">Not working in the background: tasks are seen only while the app is open, no notifications.</string>
+    <string name="back_on">Work in the background</string>
+    <string name="back_text">Klats keeps the connection in the background to tell you about new tasks.</string>
+    <string name="nick">Name on the phone (may stay empty)</string>
+    <string name="lang">Language</string>
+    <string name="lang_sys">System</string>
 </resources>

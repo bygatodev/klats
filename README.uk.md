@@ -1,7 +1,8 @@
 <p align="center"><img src="assets/logo.svg" width="128" alt=""></p>
 <h1 align="center">Клац</h1>
 <p align="center">Черга команд від Claude. Ви бачите код і натискаєте «Виконати», а вивід повертається сам.<br><a href="README.md">In English</a></p>
-<p align="center"><a href="https://github.com/bygatodev/klats/releases/latest/download/klats-setup.exe"><img src="docs/download.uk.png" width="270" alt="Завантажити Клац для Windows"></a> <a href="https://github.com/bygatodev/klats/releases/latest/download/klats.deb"><img src="docs/get-deb.uk.png" width="270" alt="Завантажити пакет .deb"></a> <a href="https://github.com/bygatodev/klats/releases/latest/download/klats-linux.tar.gz"><img src="docs/get-linux.uk.png" width="270" alt="Завантажити для іншого Linux"></a></p>
+<p align="center"><a href="https://github.com/bygatodev/klats/releases/latest/download/klats-setup.exe"><img src="docs/download.uk.png" width="380" alt="Завантажити Клац для Windows"></a> <a href="https://github.com/bygatodev/klats/releases/latest/download/klats.apk"><img src="docs/get-android.uk.png" width="380" alt="Завантажити для Android"></a></p>
+<p align="center"><a href="https://github.com/bygatodev/klats/releases/latest/download/klats.deb"><img src="docs/get-deb.uk.png" width="380" alt="Завантажити пакет .deb"></a> <a href="https://github.com/bygatodev/klats/releases/latest/download/klats-linux.tar.gz"><img src="docs/get-linux.uk.png" width="380" alt="Завантажити для іншого Linux"></a></p>
 <p align="center"><a href="#встановлення">Як встановити</a> · <a href="https://github.com/bygatodev/klats/releases">Що нового та всі версії</a></p>
 
 ![Завдання чекає в Клаці](docs/review.uk.png)
@@ -37,6 +38,7 @@ Claude часто просить вставити команди в термін
 - Помічає, коли програма чекає на відповідь, пропонує «Так» і «Ні», ховає паролі
 - Копіює файли перед кроком, на цьому комп'ютері або на пристрої, щоб їх можна було повернути однією кнопкою
 - Дає змінити код, пропустити крок або відхилити завдання
+- Запускає й із телефона Android: той самий код на його екрані, підтвердження відбитком пальця, для одного комп'ютера або кількох
 - Веде історію та зберігає завдання, які хочеться запускати ще раз
 - Стоїть біля годинника й повідомляє про нові завдання та кінець роботи
 - Працює без вікна на серверах Linux: `klats list`, `klats run`, `klats watch`, `klats devices`
@@ -50,10 +52,11 @@ Claude часто просить вставити команди в термін
 | Windows 10 і 11 | [klats-setup.exe](https://github.com/bygatodev/klats/releases/latest/download/klats-setup.exe) | Запустіть. Права адміністратора не потрібні |
 | Ubuntu, Zorin, Mint, Debian | [klats.deb](https://github.com/bygatodev/klats/releases/latest/download/klats.deb) | `sudo apt install ./klats.deb` |
 | Інший Linux | [klats-linux.tar.gz](https://github.com/bygatodev/klats/releases/latest/download/klats-linux.tar.gz) | Розпакуйте й запустіть `./install.sh`. Видалити: `./install.sh --remove` |
+| Android 10 і новіший | [klats.apk](https://github.com/bygatodev/klats/releases/latest/download/klats.apk) | Відкрийте файл на телефоні й дозвольте встановлення. Працює разом із Клацом на комп'ютері, див. [нижче](#підтвердження-з-телефона) |
 
 Програма не має платного сертифіката, тому SmartScreen може показати попередження. Якщо не хочете довіряти готовому файлу, зберіть програму самі, як описано нижче. Контрольні суми є в `SHA256SUMS.txt`.
 
-Перевірено на Windows 11 і в пробних середовищах для Linux. Якщо у вас не працює значок біля годинника чи щось інше, [напишіть про це](https://github.com/bygatodev/klats/issues).
+Перевірено на Windows 11, на телефоні Pixel і в пробних середовищах для Linux. Якщо у вас не працює значок біля годинника чи щось інше, [напишіть про це](https://github.com/bygatodev/klats/issues).
 
 ## Як підключити Claude
 
@@ -79,6 +82,8 @@ Claude часто просить вставити команди в термін
 
 ## Підтвердження з телефона
 
+![Завдання з двох комп'ютерів на телефоні та завдання з кодом](docs/phone.uk.png)
+
 Клац для Android показує ті самі завдання з тим самим кодом, тож підтверджувати їх можна й не біля комп'ютера.
 
 1. Встановіть `klats.apk` з [останнього випуску](https://github.com/bygatodev/klats/releases/latest) на телефон з Android 10 або новішим. На телефоні має бути блокування екрана.
@@ -86,6 +91,8 @@ Claude часто просить вставити команди в термін
 3. У застосунку натисніть **Сканувати код**.
 
 Про кожне нове завдання приходить сповіщення. Прочитайте його, натисніть **Виконати** і підтвердьте відбитком пальця або PIN-кодом. Завдання можна зупинити, відхилити, відповісти програмі або написати Claude.
+
+Щоб застосунок не працював у фоні, натисніть у ньому кнопку вимкнення: зв'язок закриється, а завдання буде видно, лише коли ви самі його відкриєте.
 
 Телефон говорить із комп'ютером напряму, без чужих серверів, тому обидва мають бути в одній мережі. Поза домом увімкніть на обох VPN, наприклад Tailscale або WireGuard. Порт на роутері не відкривайте: Клац відповідає лише приватним адресам.
 

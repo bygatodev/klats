@@ -103,7 +103,7 @@ impl Store {
     /// Завдання замінили: попередній підсумок лишається поруч.
     pub fn set_aside(&self, id: &str) { let _ = std::fs::rename(self.result(id), self.root.join("results").join(format!("{id}.prev.md"))); }
     /// Прибирає з історії завершене понад стільки днів тому.
-    pub fn trim(&self, days: u32) { if days > 0 { for e in self.scan(Place::Archive) { if e.time.elapsed().is_ok_and(|d| d.as_secs() > days as u64 * 86_400) { let _ = self.forget(&e, Place::Archive); } } } }
+    pub fn trim(&self, days: u32) { if days > 0 { let v: Vec<Entry> = self.scan(Place::Archive).into_iter().filter(|e| e.time.elapsed().is_ok_and(|d| d.as_secs() > days as u64 * 86_400)).collect(); if !v.is_empty() { self.forget_all(&v, Place::Archive); } } }
     pub fn archive(&self, e: &Path) -> Res<PathBuf> {
         let _ = std::fs::create_dir_all(self.dir(Place::Archive));
         let d = self.dir(Place::Archive).join(e.file_name().ok_or("Немає назви файлу.")?);
@@ -113,24 +113,49 @@ impl Store {
         if let Ok(f) = std::fs::OpenOptions::new().write(true).open(&d) { let _ = f.set_modified(SystemTime::now()); }
         Ok(d)
     }
-    /// Видаляє завдання з історії разом із підсумками. Вкладення у files не чіпає.
+    /// Видаляє завдання. З історії разом із підсумками, виводом і вкладеннями.
     pub fn forget(&self, e: &Entry, p: Place) -> Res<()> { self.forget_all(std::slice::from_ref(e), p).pop().map_or(Ok(()), Err) }
     /// Видаляє багато завдань за один перегляд теки. Повертає помилки; решту видалено.
     pub fn forget_all(&self, v: &[Entry], p: Place) -> Vec<String> {
-        let (mut bad, mut gone) = (vec![], std::collections::HashSet::new());
-        for e in v { match self.drop_one(e, p) { Ok(()) => { gone.insert(e.id.as_str()); } Err(m) => bad.push(m) } }
-        if p == Place::Archive { for f in std::fs::read_dir(self.root.join("results")).into_iter().flatten().flatten() {
-            let n = f.file_name().to_string_lossy().into_owned();
-            if n.strip_suffix(".log").and_then(|r| r.rsplit_once('.')).is_some_and(|(id, i)| !i.is_empty() && i.bytes().all(|c| c.is_ascii_digit()) && gone.contains(id)) { let _ = std::fs::remove_file(f.path()); }
-        } }
+        let mut bad = vec![]; let mut gone = std::collections::HashSet::new();
+        for e in v { match std::fs::remove_file(&e.file) { Err(m) if m.kind() != std::io::ErrorKind::NotFound => bad.push(m.to_string()), _ => { gone.insert(e.id.clone()); } } }
+        if p == Place::Archive { self.leave(|id, _| gone.contains(id)).iter().for_each(|f| wipe(f)); self.sweep(); }
         bad
     }
-    fn drop_one(&self, e: &Entry, p: Place) -> Res<()> {
-        std::fs::remove_file(&e.file).map_err(|e| e.to_string())?;
-        if p == Place::Archive { let _ = std::fs::remove_dir_all(self.copies(&e.id)); for f in [self.result(&e.id), self.state(&e.id), self.seen(&e.id), self.root.join("results").join(format!("{}.prev.md", e.id))] { let _ = std::fs::remove_file(f); } }
-        Ok(())
+    /// Прибирає залишки: результати й вкладення, чиїх завдань давно немає.
+    pub fn sweep(&self) { self.leavings().iter().for_each(|f| wipe(f)); }
+    fn leavings(&self) -> Vec<PathBuf> { self.leave(|_, p| age(p) > 86_400) }
+    /// Файли завдань, яких немає ні в черзі, ні в збережених, ні в історії. Те, про що згадує інше завдання або що людина поклала сама, лишається.
+    fn leave(&self, want: impl Fn(&str, &Path) -> bool) -> Vec<PathBuf> {
+        let (mut ids, mut texts) = (std::collections::HashSet::new(), String::new());
+        // Черга перша: завдання, яке саме зараз переходить в історію, не загубиться. Тека не читається: нічого не чіпаємо.
+        for p in [Place::Inbox, Place::Library, Place::Archive] { let Ok(d) = std::fs::read_dir(self.dir(p)) else { return vec![] }; for e in d.flatten() { ids.insert(id_of(&e.path())); if let Ok(t) = std::fs::read(e.path()) { texts += &String::from_utf8_lossy(&t); texts.push('\n'); } } }
+        let list = |d: &str| std::fs::read_dir(self.root.join(d)).into_iter().flatten().flatten().map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()));
+        let lost = |id: &str| !id.is_empty() && !id.starts_with('.') && !ids.contains(id);
+        let mut v: Vec<PathBuf> = ["results", "results/.state"].iter().flat_map(|d| list(d)).filter(|(n, p)| p.is_file() && owner(n).is_some_and(|id| lost(id) && want(id, p))).map(|x| x.1).collect();
+        v.extend(list("files").filter(|(n, p)| (stamped(n) || self.result(n).exists() || self.state(n).exists() || want(n, Path::new(""))) && p.is_dir() && lost(n) && want(n, p) && !texts.contains(n.as_str())).map(|x| x.1)); v
     }
+    pub fn room(&self) -> Room { let sum = |v: &[PathBuf]| v.iter().map(|p| weigh(p)).sum(); Room { all: weigh(&self.root), rest: sum(&self.leavings()), tasks: self.scan(Place::Archive).len() } }
 }
+/// Місце в теці: усього, зайвого; завдань в історії.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Room { pub all: u64, pub rest: u64, pub tasks: usize }
+/// Чий це файл у results: «id.md», «id.prev.md», «id.3.log», «id.json», «id.seen».
+fn owner(n: &str) -> Option<&str> {
+    if let Some(r) = n.strip_suffix(".log") { return r.rsplit_once('.').filter(|(_, i)| !i.is_empty() && i.bytes().all(|c| c.is_ascii_digit())).map(|x| x.0); }
+    n.strip_suffix(".prev.md").or_else(|| [".md", ".json", ".seen"].iter().find_map(|x| n.strip_suffix(x)))
+}
+/// Назва, яку дає сам Клац: 1230-014500.
+fn stamped(n: &str) -> bool { let b = n.as_bytes(); b.len() >= 11 && b[4] == b'-' && b[..11].iter().enumerate().all(|(i, c)| i == 4 || c.is_ascii_digit()) && (b.len() == 11 || b[11] == b'-') }
+/// Секунд від останньої зміни. Для теки береться найновіший файл.
+fn age(p: &Path) -> u64 { let s = |p: &Path| std::fs::symlink_metadata(p).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).map_or(0, |d| d.as_secs()); let mut a = s(p); each(p, &mut |f, _| a = a.min(s(f))); a }
+fn weigh(p: &Path) -> u64 { let mut n = 0; each(p, &mut |_, z| n += z); n }
+/// Усі файли теки. За посиланнями не ходимо.
+fn each(p: &Path, f: &mut dyn FnMut(&Path, u64)) {
+    let Ok(m) = std::fs::symlink_metadata(p) else { return }; if m.is_file() { return f(p, m.len()); } if !m.is_dir() { return; }
+    for e in std::fs::read_dir(p).into_iter().flatten().flatten() { each(&e.path(), f); }
+}
+fn wipe(p: &Path) { let _ = if p.is_dir() { std::fs::remove_dir_all(p) } else { std::fs::remove_file(p) }; }
 pub fn now(f: &str) -> String { chrono::Local::now().format(f).to_string() }
 pub fn machine_name() -> String { std::env::var("COMPUTERNAME").ok().or_else(|| std::fs::read_to_string("/etc/hostname").ok()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| "ПК".into()) }
 fn os() -> String {
@@ -149,4 +174,35 @@ fn machine(root: &Path) -> serde_json::Value {
     let shells: serde_json::Map<String, serde_json::Value> = Shell::ALL.iter().filter(|s| **s != Shell::Manual).filter_map(|s| Some((s.key().to_string(), program(*s).ok()?.display().to_string().into()))).collect();
     let tools: Vec<&str> = ["git", "docker", "node", "npm", "cargo", "winget", "adb", "ffmpeg", "curl", "7z", "tar", "systemctl", "apt", "dnf", "pacman"].into_iter().filter(|t| find(t).is_some()).collect();
     serde_json::json!({ "klats": env!("CARGO_PKG_VERSION"), "platform": std::env::consts::OS, "os": os(), "arch": std::env::consts::ARCH, "name": machine_name(), "home": dirs::home_dir(), "root": root, "running_as_admin": crate::elevate::elevated(), "shells": shells, "tools_in_path": tools, "devices": crate::device::list() })
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn cleans() {
+        let d = std::env::temp_dir().join(format!("pt-{}", crate::random().unwrap())); let s = Store::open(&d).unwrap();
+        let put = |n: &str, t: &str| { let p = d.join(n); std::fs::create_dir_all(p.parent().unwrap()).unwrap(); std::fs::write(&p, t).unwrap(); p };
+        let old = |p: PathBuf| std::fs::File::options().write(true).open(p).unwrap().set_modified(SystemTime::now() - std::time::Duration::from_secs(200_000)).unwrap();
+        let task = |c: &str| format!("title='x'\n[[step]]\ncode='echo {c}'\n");
+        // Двоє в історії, на вкладення другого посилається збережене. Схожі назви не плутаємо.
+        for id in ["a", "a.1", "1230-010101", "1230-020202"] { old(put(&format!("archive/{id}.toml"), &task("1"))); for f in [format!("results/{id}.md"), format!("results/{id}.prev.md"), format!("results/{id}.2.log"), format!("results/.state/{id}.json"), format!("results/.state/{id}.seen"), format!("files/{id}/x/y.bin"), format!("files/{id}/.backup/z")] { put(&f, "12345"); } }
+        put("library/keep.toml", &task("files/1230-020202/x/y.bin")); put("files/keep/f", "1"); put("inbox/1230-030303.toml", &task("2")); put("files/1230-030303/f", "1"); put("files/моє/f", "1"); put("files/нотатка.txt", "1"); put("results/чуже.txt", "1");
+        std::thread::sleep(std::time::Duration::from_millis(350));
+        let by = |id: &str| s.scan(Place::Archive).into_iter().find(|e| e.id == id).unwrap(); let has = |f: &str| d.join(f).exists();
+        assert_eq!((s.room().tasks, s.room().rest), (4, 0)); s.forget(&by("a"), Place::Archive).unwrap();
+        for f in ["archive/a.toml", "results/a.md", "results/a.prev.md", "results/a.2.log", "results/.state/a.json", "results/.state/a.seen", "files/a"] { assert!(!has(f), "{f}"); }
+        for f in ["results/a.1.md", "results/a.1.2.log", "files/a.1/x/y.bin"] { assert!(has(f), "{f}"); }
+        assert!(s.forget_all(&s.scan(Place::Archive), Place::Archive).is_empty());
+        assert!(!has("files/1230-010101") && !has("files/a.1") && has("files/1230-020202/x/y.bin") && !has("results/1230-020202.md"));
+        for f in ["library/keep.toml", "files/keep/f", "inbox/1230-030303.toml", "files/1230-030303/f", "files/моє/f", "files/нотатка.txt", "results/чуже.txt", "CLAUDE.md", "machine.json"] { assert!(has(f), "{f}"); }
+        // Залишки давнього завдання прибираються, свіжі почекають: це може бути знімок, якого Claude ще не бачив.
+        old(put("files/1225-111111/f", "123")); put("files/1225-222222/f", "1"); put("results/1225-333333-window.md", "1"); old(put("results/1225-111111.md", "12"));
+        #[cfg(unix)] { std::os::unix::fs::symlink(&d, d.join("files/1225-444444")).unwrap(); }
+        let _ = std::process::Command::new("touch").args(["-d", "3 days ago"]).arg(d.join("files/1225-111111")).status();
+        #[cfg(unix)] assert_eq!(s.room().rest, 5);
+        s.sweep(); #[cfg(unix)] assert!(!has("files/1225-111111")); assert!(!has("results/1225-111111.md") && has("files/1225-222222/f") && has("results/1225-333333-window.md") && has("inbox"));
+        // Тека недоступна: краще нічого, ніж усе.
+        std::fs::remove_dir_all(d.join("inbox")).unwrap(); old(put("results/1225-111111.md", "12")); s.sweep(); assert!(has("results/1225-111111.md"));
+        assert_eq!([owner("a.b.3.log"), owner("a.log"), owner("a.txt"), owner("x.prev.md")], [Some("a.b"), None, None, Some("x")]); let _ = std::fs::remove_dir_all(d);
+    }
 }

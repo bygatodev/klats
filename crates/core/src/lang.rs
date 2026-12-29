@@ -8,16 +8,21 @@ static EN: AtomicBool = AtomicBool::new(false);
 pub fn english() -> bool { EN.load(Ordering::Relaxed) }
 /// `uk`, `en` або будь-що інше: мова системи.
 pub fn set(code: &str) { EN.store(match code { "uk" => false, "en" => true, _ => !system_is_ukrainian() }, Ordering::Relaxed); }
+/// Українська або російська система отримує українську, решта англійську.
 fn system_is_ukrainian() -> bool {
     #[cfg(windows)]
     {
         #[link(name = "kernel32")]
         extern "system" { fn GetUserDefaultUILanguage() -> u16; }
-        unsafe { GetUserDefaultUILanguage() & 0x3ff == 0x22 }
+        unsafe { windows_code(GetUserDefaultUILanguage()) }
     }
     #[cfg(not(windows))]
-    { ["LC_ALL", "LC_MESSAGES", "LANG"].iter().find_map(|v| std::env::var(v).ok().filter(|s| !s.is_empty())).is_some_and(|l| l.starts_with("uk")) }
+    { ["LC_ALL", "LC_MESSAGES", "LANG"].iter().find_map(|v| std::env::var(v).ok().filter(|s| !s.is_empty())).is_some_and(|l| unix_code(&l)) }
 }
+#[cfg(any(windows, test))]
+fn windows_code(l: u16) -> bool { matches!(l & 0x3ff, 0x22 | 0x19) }
+#[cfg(any(not(windows), test))]
+fn unix_code(l: &str) -> bool { matches!(l.split(['_', '.', '@']).next(), Some("uk" | "ru")) }
 fn table() -> &'static HashMap<&'static str, &'static str> { static T: OnceLock<HashMap<&str, &str>> = OnceLock::new(); T.get_or_init(|| WORDS.iter().copied().collect()) }
 pub fn tr(s: &'static str) -> &'static str { if english() { table().get(s).copied().unwrap_or(s) } else { s } }
 fn fill(t: &str, args: &[String]) -> String {
@@ -48,6 +53,11 @@ include!("words.rs");
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn system_language() {
+        for (l, uk) in [("uk_UA.UTF-8", true), ("ru_RU.UTF-8", true), ("ru", true), ("en_US.UTF-8", false), ("C.UTF-8", false), ("pl_PL", false), ("run", false)] { assert_eq!(unix_code(l), uk, "{l}"); }
+        for (l, uk) in [(0x0422, true), (0x0419, true), (0x0819, true), (0x0409, false), (0x0415, false)] { assert_eq!(windows_code(l), uk, "{l:x}"); }
+    }
     /// Кожен український рядок у коді має англійську пару.
     #[test]
     fn nothing_is_left_untranslated() {

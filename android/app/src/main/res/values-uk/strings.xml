@@ -114,4 +114,13 @@
     <string name="your_step">Крок %1$d чекає на вас</string>
     <string name="steps_big">Кроків: %1$d</string>
     <string name="did_of">Виконано %1$d з %2$d.</string>
+    <string name="off">Вимкнути</string>
+    <string name="off_q">Вимкнути Клац на телефоні?</string>
+    <string name="off_text">Зв\'язок із комп\'ютером закриється, сповіщень не буде, у фоні нічого не працюватиме. Коли знову відкриєте застосунок, він з\'єднається, а роботу у фоні можна буде повернути однією кнопкою.</string>
+    <string name="back_off">У фоні не працює: завдання видно, лише поки застосунок відкритий, сповіщень немає.</string>
+    <string name="back_on">Працювати у фоні</string>
+    <string name="back_text">Клац тримає зв\'язок у фоні, щоб повідомляти про нові завдання.</string>
+    <string name="nick">Назва на телефоні (можна лишити порожньою)</string>
+    <string name="lang">Мова</string>
+    <string name="lang_sys">Системи</string>
 </resources>
