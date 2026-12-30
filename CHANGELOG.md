@@ -13,6 +13,7 @@
 - With background work off, the phone connects only while the app is open
 - The mark "only reads" is stricter: a program started through a variable in PowerShell, and options of `sort` and `ss` that run or close something, are no longer marked as reading. `systemctl --user is-active` and the like no longer look like a change of the system
 - Switching phone approval off and on again quickly no longer leaves it silent
+- Linux: D-Bus library updated, two known vulnerabilities in it are closed
 
 ## 0.11.0
 
