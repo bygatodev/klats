@@ -17,7 +17,7 @@
 - The phone and the computer remember each other's keys from the pairing code. The connection is TLS 1.3 with both keys checked, the computer answers only to private addresses, and an unknown phone is refused
 - A run from the phone needs a signature. Its key stays in the secure storage of the phone and works only after a fingerprint or PIN. The signature covers the task text you saw, so a task that changed meanwhile does not start. A captured message cannot be repeated
 - The pairing code works for five minutes, once, and is dropped after five wrong attempts
-- The device password is typed into SSH itself in a separate window, Klats does not see it
+- The password of a device and of `sudo` is typed in the Klats window, stays in memory and is never written to disk or shown to Claude. It is needed once, then Klats uses its own key. If you prefer, type it in a separate SSH window, then Klats does not see it
 - Values of secret fields and answers to password prompts are masked in the output and never written to disk. Very short ones, up to three characters, are not masked in the output
 - A fake update: the installer is checked against an Ed25519 signature, older versions are refused. The private key is not on GitHub
 

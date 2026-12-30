@@ -47,7 +47,7 @@ Claude often asks you to paste commands into a terminal and copy the output back
 
 ## Install
 
-All files are in the [latest release](https://github.com/bygatodev/klats/releases/latest), for 64-bit x86 computers.
+All files are in the [latest release](https://github.com/bygatodev/klats/releases/latest), for 64-bit x86 computers and Android phones.
 
 | System | File | How |
 | --- | --- | --- |
@@ -98,6 +98,10 @@ To keep the app from working in the background, press its power button: the conn
 
 The phone talks to the computer directly, without anyone's server, so both must be in the same network. Away from home use a VPN such as Tailscale or WireGuard on both. Do not open a port on the router: Klats answers only to private addresses.
 
+## Updates
+
+Once a day Klats asks GitHub whether there is a new version. Nothing about you or your tasks is sent, and the check can be switched off in settings. On Windows a button downloads and installs the update, and the installer runs only if it is signed with the author's key, which is not kept on GitHub. On Linux the button opens the page of the release.
+
 ## Security
 
 - Tasks never start by themselves, and there is no setting that allows it
@@ -108,9 +112,11 @@ The phone talks to the computer directly, without anyone's server, so both must 
 - Klats takes no pictures by itself. A picture of a window goes to Claude only after you have seen it and pressed Send
 - Passwords from task fields and password prompts are masked in the output and not written to disk
 - Klats connects only to the devices you added and checks their keys. Claude does not see their addresses
-- No telemetry. Klats itself connects only to your devices and, once a day, to GitHub to ask for a new version. The check can be switched off, an update starts only when you press the button, and its Ed25519 signature is verified first. Your commands may, and Claude receives their output
+- No telemetry. Klats itself connects only to your devices and to GitHub, see [Updates](#updates). Your commands may connect anywhere, and Claude receives their output
 
-The list of dangerous commands is a hint, not protection: read the code. More in [SECURITY.md](SECURITY.md).
+The list of dangerous commands is a hint, not protection: read the code.
+
+Found a hole? See [SECURITY.md](SECURITY.md).
 
 ## Keys
 
@@ -120,6 +126,8 @@ The list of dangerous commands is a hint, not protection: read the code. More in
 | Paste a command | Ctrl+V |
 | Next and previous task | Down, Up |
 | Search | Ctrl+F |
+| Select the whole history | Ctrl+A |
+| Bigger, smaller, normal size | Ctrl and +, -, 0, or Ctrl and the wheel |
 | Back | Esc |
 
 ## Build
@@ -133,6 +141,10 @@ On Linux (Ubuntu, Debian or WSL) you need Rust (rustup.rs), mingw-w64 and zig:
 
 The result for both systems is in `out`. Tests: `cargo test --workspace`.
 
+The Android app needs a JDK, the Android SDK and Gradle:
+
+    cd android && gradle :app:assembleRelease
+
 ## Code
 
 | Folder | What is inside |
@@ -141,6 +153,8 @@ The result for both systems is in `out`. Tests: `cargo test --workspace`.
 | `crates/core` | Tasks, running, administrator rights, results, the connection to Claude (MCP) |
 | `crates/ui` | Shared look |
 | `crates/setup` | Windows installer |
+| `crates/key` | The author's tool that signs the Android app |
+| `android` | Klats for Android: Java without extra frameworks |
 | `assets/CLAUDE.md` | Task format, Claude reads it |
 | `tools`, `docs` | Icons, third-party licences, release files, pictures |
 | `vendor/eframe` | eframe with [two small changes](vendor/eframe/CHANGES.md) |
