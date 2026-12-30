@@ -49,8 +49,8 @@
     <string name="backup">Makes a copy first: %1$s</string>
     <string name="upload">Sends to the device: %1$s</string>
     <string name="download">Takes from the device: %1$s</string>
-    <string name="careful">Careful: %1$s</string>
-    <string name="check">Check the code. Careful: %1$s.</string>
+    <string name="careful">Warning: %1$s</string>
+    <string name="check">Check the code. Warning: %1$s.</string>
     <string name="terminal">A separate window opens on the computer, answers go there.</string>
     <string name="at_pc">A picture of a window can be taken only at the computer.</string>
     <string name="of">%1$d of %2$d</string>
@@ -86,7 +86,7 @@
     <string name="st_ok">Done</string>
     <string name="st_running">Running</string>
     <string name="st_question">Question to Claude</string>
-    <string name="st_new">Waits for you</string>
+    <string name="st_new">Waiting for you</string>
     <string name="st_partial">Partly done</string>
     <string name="st_stopped">Stopped</string>
     <string name="st_timeout">Out of time</string>
@@ -123,4 +123,12 @@
     <string name="nick">Name on the phone (may stay empty)</string>
     <string name="lang">Language</string>
     <string name="lang_sys">System</string>
+    <string name="ch_news">New versions of the app</string>
+    <string name="new_ver">New Klats %1$s</string>
+    <string name="new_tap">Tap to download it.</string>
+    <string name="new_how">The browser downloads klats.apk. Open it and press Update, the computers stay connected.</string>
+    <string name="new_get">Download</string>
+    <string name="new_later">Later</string>
+    <string name="new_what">What\'s new</string>
+    <string name="no_browser">There is no browser on the phone.</string>
 </resources>

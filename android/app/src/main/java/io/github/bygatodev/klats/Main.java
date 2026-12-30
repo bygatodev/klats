@@ -124,11 +124,18 @@ public final class Main extends Activity {
     private void draw() { drawn.clear(); body = ""; spots.clear(); fields.clear(); picks.clear(); unfold.clear(); page.removeAllViews(); top.removeAllViews(); top.setVisibility(screen.equals("task") ? View.VISIBLE : View.GONE); power.setVisibility(View.GONE); home.setVisibility(screen.equals("list") ? View.GONE : View.VISIBLE); bottom.removeAllViews(); bottom.setVisibility(View.GONE); gear.setVisibility(screen.equals("list") ? View.VISIBLE : View.GONE); refresh(); }
     /** Повністю вимикає: зв'язок закрито, сповіщень немає, доки вікно не відкриють знову. */
     private void off() { ask(getString(R.string.off_q), getString(R.string.off_text)).setNegativeButton(R.string.no, null).setPositiveButton(R.string.off, (d, w) -> { if (link != null) { link.look(""); link = null; id = ""; } App.me.quit(); finishAndRemoveTask(); }).show(); }
+    /** Застосунок сам нічого не завантажує й не ставить: це робить браузер, а підпис перевіряє Android. */
+    private void newCard(boolean later) {
+        String v = App.me.newer(); if (v.isEmpty() || later && App.me.prefs().getString("later", "").equals(v)) return;
+        LinearLayout c = card(page); c.addView(text(getString(R.string.new_ver, v), 15.5f, TEXT, true)); say(c, getString(R.string.new_how), 13.5f, DIM, 3);
+        Button get = btn(getString(R.string.new_get), 0, () -> open(App.PAGE + "/download/klats.apk")); if (later) pair2(c, btn(getString(R.string.new_later), 2, () -> { App.me.prefs().edit().putString("later", v).apply(); refresh(); }), get); else pair2(c, btn(getString(R.string.new_what), 2, () -> open(App.PAGE)), get);
+    }
+    private void open(String u) { try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(u))); } catch (ActivityNotFoundException e) { toast(getString(R.string.no_browser)); } }
     private void backCard() { if (App.me.back()) return; LinearLayout c = card(page); say(c, getString(R.string.back_off), 13.5f, DIM, 0); add(c, btn(getString(R.string.back_on), 1, () -> App.me.back(true)), 8); }
     /** Нові дані від комп'ютера. */
     void refresh() { switch (screen) { case "task": task(); break; case "settings": settings(); break; default: list(); } }
     private void list() {
-        title.setText(R.string.app); title.setTextSize(21); title.setTextColor(TEXT); title.setPadding(dp(8), 0, 0, 0); page.removeAllViews(); List<Link> v = App.me.links; power.setVisibility(v.isEmpty() || !App.me.back() ? View.GONE : View.VISIBLE); if (v.isEmpty()) { welcome(); return; } int n = 0; backCard();
+        title.setText(R.string.app); title.setTextSize(21); title.setTextColor(TEXT); title.setPadding(dp(8), 0, 0, 0); page.removeAllViews(); List<Link> v = App.me.links; power.setVisibility(v.isEmpty() || !App.me.back() ? View.GONE : View.VISIBLE); if (v.isEmpty()) { welcome(); return; } int n = 0; newCard(true); backCard();
         // Спершу комп'ютери, де щось чекає на людину, далі решта на зв'язку, наприкінці ті, яких немає.
         v = new ArrayList<>(v); v.sort(Comparator.comparingInt(l -> l.on ? l.waits() > 0 ? 0 : 1 : 2)); boolean many = v.size() > 1;
         for (Link l : v) {
@@ -177,7 +184,7 @@ public final class Main extends Activity {
         if (App.me.back()) { if (!App.me.links.isEmpty()) { say(page, getString(R.string.back_text), 14, DIM, 16); add(page, btn(getString(R.string.off), 1, this::off), 8); } } else backCard();
         if (App.me.back() && !getSystemService(NotificationManager.class).areNotificationsEnabled()) { say(page, getString(R.string.no_notes), 14, GOLD, 16); add(page, btn(getString(R.string.allow_notes), 1, () -> startActivity(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName()))), 8); }
         if (App.me.back() && !getSystemService(PowerManager.class).isIgnoringBatteryOptimizations(getPackageName())) { say(page, getString(R.string.sleepy), 14, DIM, 16); add(page, btn(getString(R.string.allow_sleep), 1, () -> { try { startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)); } catch (ActivityNotFoundException e) { startActivity(new Intent(Settings.ACTION_SETTINGS)); } }), 8); }
-        tongues();
+        newCard(false); tongues();
         String v = ""; try { v = getPackageManager().getPackageInfo(getPackageName(), 0).versionName; } catch (PackageManager.NameNotFoundException e) { /* себе завжди знайдемо */ } say(page, getString(R.string.about, v), 13, DIM, 22);
     }
 

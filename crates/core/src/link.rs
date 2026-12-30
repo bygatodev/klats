@@ -56,10 +56,11 @@ impl ClientCertVerifier for Any {
 }
 struct Ticket { token: Vec<u8>, at: Instant, tries: u8 }
 /// Завдання черги, спільні для вікна й телефона: другого запуску того самого завдання бути не може.
-pub struct Hub { pub store: Mutex<Option<Store>>, pub lives: Mutex<HashMap<String, Shared>>, via: Via, wake: Wake, on_add: Box<dyn Fn(&Shared) + Send + Sync>, on_event: Box<dyn Fn(Happened) + Send + Sync>, ticket: Mutex<Option<Ticket>>, on: AtomicBool, gen: AtomicUsize, crowd: Mutex<HashMap<IpAddr, usize>>, cache: Mutex<crate::store::Cache>, near: Mutex<HashMap<String, usize>>, port: AtomicUsize }
+pub struct Hub { /// Найновіша версія, яку вікно знайшло на GitHub: телефон сам туди не звертається.
+    pub latest: Mutex<String>, pub store: Mutex<Option<Store>>, pub lives: Mutex<HashMap<String, Shared>>, via: Via, wake: Wake, on_add: Box<dyn Fn(&Shared) + Send + Sync>, on_event: Box<dyn Fn(Happened) + Send + Sync>, ticket: Mutex<Option<Ticket>>, on: AtomicBool, gen: AtomicUsize, crowd: Mutex<HashMap<IpAddr, usize>>, cache: Mutex<crate::store::Cache>, near: Mutex<HashMap<String, usize>>, port: AtomicUsize }
 pub enum Happened { Paired(String), Ran(String, String), Moved }
 impl Hub {
-    pub fn new(store: Option<Store>, via: Via, wake: Wake, on_add: impl Fn(&Shared) + Send + Sync + 'static, on_event: impl Fn(Happened) + Send + Sync + 'static) -> Arc<Self> { Arc::new(Hub { store: Mutex::new(store), lives: Default::default(), via, wake, on_add: Box::new(on_add), on_event: Box::new(on_event), ticket: Mutex::new(None), on: AtomicBool::new(false), gen: AtomicUsize::new(0), crowd: Default::default(), cache: Default::default(), near: Default::default(), port: AtomicUsize::new(0) }) }
+    pub fn new(store: Option<Store>, via: Via, wake: Wake, on_add: impl Fn(&Shared) + Send + Sync + 'static, on_event: impl Fn(Happened) + Send + Sync + 'static) -> Arc<Self> { Arc::new(Hub { latest: Default::default(), store: Mutex::new(store), lives: Default::default(), via, wake, on_add: Box::new(on_add), on_event: Box::new(on_event), ticket: Mutex::new(None), on: AtomicBool::new(false), gen: AtomicUsize::new(0), crowd: Default::default(), cache: Default::default(), near: Default::default(), port: AtomicUsize::new(0) }) }
     /// Живе завдання для запису черги. Замінене Claude починається наново, як і у вікні. Другим: чи було замінено.
     pub fn live(&self, e: &Entry) -> Option<(Shared, bool)> {
         let t = e.task.as_ref().ok()?; let st = self.store.lock().unwrap().clone()?; let mut m = self.lives.lock().unwrap(); let mut had = false;
@@ -128,6 +129,7 @@ impl Hub {
     }
     fn talk(&self, w: &mut Wire, phone: &Phone, g: usize) -> Res<()> {
         let nonce = crate::random()?; w.send(&json!({ "t": "hello", "pc": machine_name(), "version": env!("CARGO_PKG_VERSION"), "nonce": nonce, "addrs": homes(), "port": self.port() }))?;
+        let mut told = String::new();
         let (mut list, mut open, mut last, mut count, mut looked, mut beat) = (String::new(), None::<String>, String::new(), 0u64, None::<Instant>, Instant::now());
         loop {
             if !self.alive(g) { return Ok(()); }
@@ -149,6 +151,7 @@ impl Hub {
                 looked = Some(Instant::now());
                 // Телефон прибрали зі списку: з'єднання закривається.
                 if !phones().iter().any(|p| p == phone || p.cert == phone.cert && p.key == phone.key) { let _ = w.send(&json!({ "t": "no", "why": "unknown" })); return Ok(()); }
+                let new = self.latest.lock().unwrap().clone(); if new != told { w.send(&json!({ "t": "new", "v": new }))?; told = new; }
                 let q = self.queue(); let v = json!({ "t": "tasks", "tasks": q.iter().filter_map(|e| { let (l, _) = self.live(e)?; let l = l.lock().unwrap(); Some(brief(&l, e)) }).collect::<Vec<_>>() }); let s = v.to_string(); if s != list { w.send(&v)?; list = s; }
                 if let Some(id) = &open { let v = match q.iter().find(|e| e.id == *id).and_then(|e| self.live(e)) { Some((l, _)) => { let l = l.lock().unwrap(); json!({ "t": "task", "id": id, "body": body(&l), "state": state(&l) }) } None => json!({ "t": "gone", "id": id }) }; let s = v.to_string(); if s != last { w.send(&v)?; last = s; } }
             }

@@ -100,7 +100,7 @@ The phone talks to the computer directly, without anyone's server, so both must 
 
 ## Updates
 
-Once a day Klats asks GitHub whether there is a new version. Nothing about you or your tasks is sent, and the check can be switched off in settings. On Windows a button downloads and installs the update, and the installer runs only if it is signed with the author's key, which is not kept on GitHub. On Linux the button opens the page of the release.
+Once a day Klats asks GitHub whether there is a new version. Nothing about you or your tasks is sent, and the check can be switched off in settings. On Windows a button downloads and installs the update, and the installer runs only if it is signed with the author's key, which is not kept on GitHub. On Linux the button opens the page of the release. The phone app learns about a new version from Klats on the computer and offers to download it. Android accepts only an update signed with the same key.
 
 ## Security
 

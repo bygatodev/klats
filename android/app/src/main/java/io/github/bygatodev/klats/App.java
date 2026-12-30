@@ -6,6 +6,7 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.os.Bundle;
 import android.os.Handler;
@@ -16,6 +17,8 @@ import org.json.JSONObject;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /** Спільний стан: комп'ютери, з якими є пара, і зв'язок із ними. */
 public final class App extends Application {
@@ -39,7 +42,7 @@ public final class App extends Application {
     private void channels() {
         NotificationManager n = getSystemService(NotificationManager.class);
         NotificationChannel a = new NotificationChannel("tasks", say(R.string.ch_tasks), NotificationManager.IMPORTANCE_HIGH), b = new NotificationChannel("link", say(R.string.ch_link), NotificationManager.IMPORTANCE_MIN);
-        a.setLockscreenVisibility(android.app.Notification.VISIBILITY_PRIVATE); b.setShowBadge(false); n.createNotificationChannel(a); n.createNotificationChannel(b);
+        a.setLockscreenVisibility(android.app.Notification.VISIBILITY_PRIVATE); b.setShowBadge(false); n.createNotificationChannel(a); n.createNotificationChannel(b); n.createNotificationChannel(new NotificationChannel("news", say(R.string.ch_news), NotificationManager.IMPORTANCE_LOW));
     }
     @Override public void onCreate() {
         super.onCreate(); me = this; channels();
@@ -64,6 +67,15 @@ public final class App extends Application {
     void back(boolean on) { prefs().edit().putBoolean("back", on).apply(); if (on) { main.removeCallbacks(sleep); if (!links.isEmpty()) Keep.start(this); } else { Keep.end(); if (up == 0) sleep.run(); } changed(); }
     /** Кнопка «Вимкнути»: одразу, поки вікно ще закривається. */
     void quit() { back(false); doze(); }
+    static final String PAGE = "https://github.com/bygatodev/klats/releases/latest";
+    static final Pattern VERSION = Pattern.compile("(\\d{1,4})\\.(\\d{1,4})\\.(\\d{1,4})");
+    /** Номер версії або -1, якщо це не версія: рядок приходить з комп'ютера й далі йде на екран. */
+    private static long number(String s) { Matcher m = VERSION.matcher(s); return m.matches() ? (Long.parseLong(m.group(1)) * 10_000 + Long.parseLong(m.group(2))) * 10_000 + Long.parseLong(m.group(3)) : -1; }
+    /** Новіша версія, про яку знає котрийсь із комп'ютерів; порожньо, якщо ця найновіша. */
+    String newer() {
+        String mine = "", best = ""; try { mine = getPackageManager().getPackageInfo(getPackageName(), 0).versionName.replaceFirst("-.*", ""); } catch (PackageManager.NameNotFoundException e) { /* себе завжди знайдемо */ }
+        long top = number(mine); for (Link l : links) for (String s : new String[]{l.pc.optString("v"), l.pc.optString("new")}) if (number(s) > top) { top = number(s); best = s; } return best;
+    }
     SharedPreferences prefs() { return getSharedPreferences("klats", MODE_PRIVATE); }
     List<JSONObject> pcs() {
         List<JSONObject> v = new ArrayList<>();

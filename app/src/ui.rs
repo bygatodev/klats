@@ -235,8 +235,8 @@ impl App {
     fn check<T>(&mut self, r: Result<T, String>) -> Option<T> { match r { Ok(v) => Some(v), Err(e) => { self.say(true, msg(&e)); None } } }
     fn look(&mut self) {
         if !update::enabled() || matches!(*self.news.lock().unwrap(), update::State::Checking | update::State::Loading(_)) { return; }
-        self.asked_news = Some(Instant::now()); *self.news.lock().unwrap() = update::State::Checking; let (n, wake) = (self.news.clone(), self.wake.clone());
-        std::thread::spawn(move || { let s = match update::check() { Ok(None) => update::State::Latest, Ok(Some(i)) => update::State::Ready(i), Err(e) => update::State::Failed(e) }; *n.lock().unwrap() = s; wake(); });
+        self.asked_news = Some(Instant::now()); *self.news.lock().unwrap() = update::State::Checking; let (n, wake, hub) = (self.news.clone(), self.wake.clone(), self.hub.clone());
+        std::thread::spawn(move || { let s = match update::check() { Ok(None) => update::State::Latest, Ok(Some(i)) => { *hub.latest.lock().unwrap() = i.version.clone(); update::State::Ready(i) } Err(e) => update::State::Failed(e) }; *n.lock().unwrap() = s; wake(); });
     }
     /// Ставить нову версію: лише після натискання, і коли нічого не виконується.
     fn renew(&mut self) {

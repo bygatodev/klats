@@ -55,6 +55,8 @@ fn approves_only_what_was_seen() {
     assert_eq!(Phone::dial(port, &pin, Some(&evil)).hi(hello(&evil, &code))["why"], "code"); let u2 = field(&hub.invite().unwrap(), "t"); for _ in 0..5 { Phone::dial(port, &pin, Some(&evil)).hi(hello(&evil, "BBBB")); } assert_eq!(Phone::dial(port, &pin, Some(&evil)).hi(hello(&evil, &u2))["why"], "code"); assert_eq!(link::phones().len(), 1);
 
     let v = p.until(|v| v["t"] == "tasks"); let ids: Vec<_> = v["tasks"].as_array().unwrap().iter().map(|t| t["id"].as_str().unwrap().to_string()).collect(); assert!(ids.contains(&"a".into()) && ids.contains(&"b".into()));
+    // Нову версію з GitHub знаходить вікно, телефон дізнається від нього.
+    *hub.latest.lock().unwrap() = "9.9.9".into(); assert_eq!(p.until(|v| v["t"] == "new")["v"], "9.9.9");
     p.send(json!({ "t": "open", "id": "a" })); let t = p.until(|v| v["t"] == "task"); let seen = |t: &Value| hex(&sha(t["body"].as_str().unwrap().as_bytes())); let s = seen(&t);
     let run = json!({ "t": "run", "id": "a", "seen": s, "values": { "w": "світ" } });
     // Підпис чужим ключем, повтор лічильника, змінена після підпису дія, старий текст завдання.

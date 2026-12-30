@@ -40,6 +40,12 @@ public final class Keep extends Service {
         // На заблокованому екрані без назви завдання.
         b.setPublicVersion(new Notification.Builder(c, "tasks").setSmallIcon(R.drawable.note).setContentTitle(text).build()); c.getSystemService(NotificationManager.class).notify(tag(l, t.optString("id")), 2, b.build());
     }
+    /** Про кожну нову версію застосунку раз. */
+    static void fresh() {
+        App c = App.me; String v = c.newer(); if (v.isEmpty()) { c.getSystemService(NotificationManager.class).cancel("new", 3); return; }
+        if (c.shown != null || c.prefs().getString("told_new", "").equals(v)) return; c.prefs().edit().putString("told_new", v).apply();
+        c.getSystemService(NotificationManager.class).notify("new", 3, new Notification.Builder(c, "news").setSmallIcon(R.drawable.note).setColor(0xFF25C98B).setContentTitle(App.me.say(R.string.new_ver, v)).setContentText(App.me.say(R.string.new_tap)).setAutoCancel(true).setContentIntent(go(c, null, null)).build());
+    }
     static void lost(Link l) { /* завдання лишаються на екрані з позначкою, що зв'язку немає */ }
     /** Порівнює черги: нове чекає на людину, запущене закінчилося, зникле прибирає сповіщення. */
     static void tasks(Link l, JSONArray was) {

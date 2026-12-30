@@ -1,5 +1,10 @@
 # Changes
 
+## 0.11.2
+
+- The phone app tells you about a new version. It learns about it from Klats on the computer, a button opens the download, and Android accepts only an update signed with the same key
+- The same words in the phone app and on the computer
+
 ## 0.11.1
 
 - Taking a picture of the screen no longer makes the Klats window vanish behind other windows. It stays in place and is simply not in the picture, and a switch puts it in when needed

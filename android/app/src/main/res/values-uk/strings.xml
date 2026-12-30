@@ -123,4 +123,12 @@
     <string name="nick">Назва на телефоні (можна лишити порожньою)</string>
     <string name="lang">Мова</string>
     <string name="lang_sys">Системи</string>
+    <string name="ch_news">Нові версії застосунку</string>
+    <string name="new_ver">Є новий Клац %1$s</string>
+    <string name="new_tap">Торкніться, щоб завантажити.</string>
+    <string name="new_how">Браузер завантажить klats.apk. Відкрийте його й натисніть «Оновити», зв\'язок із комп\'ютером лишиться.</string>
+    <string name="new_get">Завантажити</string>
+    <string name="new_later">Пізніше</string>
+    <string name="new_what">Що нового</string>
+    <string name="no_browser">На телефоні немає браузера.</string>
 </resources>

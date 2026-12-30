@@ -109,9 +109,10 @@ final class Link {
             switch (v.optString("t")) {
                 case "no": throw new Refused(v.optString("why"));
                 case "hello":
-                    s.setSoTimeout(130_000); nonce = v.getString("nonce"); count = 0; pc.put("n", v.optString("pc")); pc.put("a", v.optJSONArray("addrs")); pc.put("p", v.optInt("port", pc.optInt("p"))); pc.put("v", v.optString("version")); paired = true; on = true; trouble = ""; App.me.save(); App.me.changed();
+                    s.setSoTimeout(130_000); nonce = v.getString("nonce"); count = 0; pc.put("n", v.optString("pc")); pc.put("a", v.optJSONArray("addrs")); pc.put("p", v.optInt("port", pc.optInt("p"))); pc.put("v", v.optString("version")); pc.remove("new"); paired = true; on = true; trouble = ""; App.me.save(); App.me.changed(); App.me.main.post(Keep::fresh);
                     if (!open.isEmpty()) write(new JSONObject().put("t", "open").put("id", open)); break;
                 case "tasks": JSONArray was = tasks; tasks = v.getJSONArray("tasks"); App.me.main.post(() -> Keep.tasks(this, was)); App.me.changed(); break;
+                case "new": pc.put("new", v.optString("v")); App.me.save(); App.me.main.post(Keep::fresh); App.me.changed(); break;
                 case "task": if (v.optString("id").equals(open)) { task = v; App.me.changed(); } break;
                 case "gone": if (v.optString("id").equals(open)) { task = v; App.me.changed(); } break;
                 case "ping": post(new JSONObject().put("t", "pong")); break;

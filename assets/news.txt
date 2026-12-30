@@ -1,10 +1,4 @@
-uk Клац по сповіщенню відкриває Клац поверх вікон і саме те завдання
-uk Видалене з історії зникає разом із вкладеннями, теку можна очистити в налаштуваннях
-uk Вікно Клаца більше не зникає під час знімка екрана
-uk Масштаб змінюють Ctrl з «+» і «-» або коліщатком
-uk Клац на телефоні можна вимкнути, і він зручніший із кількома комп'ютерами
-en A click on a notification opens Klats in front of other windows, on that very task
-en What you delete from history goes with its attachments, settings can clear the folder
-en The Klats window no longer vanishes when you take a screenshot
-en Ctrl with + and - or the wheel changes the scale
-en Klats on the phone can be switched off and is handier with several computers
+uk Клац на телефоні повідомляє про нову версію й відкриває завантаження
+uk У Linux закрито дві вразливості в сторонній бібліотеці
+en Klats on the phone tells you about a new version and opens the download
+en Linux: two vulnerabilities in a third-party library are closed
