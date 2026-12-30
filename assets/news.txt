@@ -1,4 +1,4 @@
-uk Клац на телефоні повідомляє про нову версію й відкриває завантаження
-uk У Linux закрито дві вразливості в сторонній бібліотеці
-en Klats on the phone tells you about a new version and opens the download
-en Linux: two vulnerabilities in a third-party library are closed
+uk Застосунок на телефоні оновлюється кнопкою: файл завантажує й перевіряє комп'ютер
+uk Кнопка на телефоні запрацює з наступного випуску, цей ще ставиться через браузер
+en The phone app updates with a button: the computer downloads and checks the file
+en The button on the phone works from the next release on, this one still needs the browser

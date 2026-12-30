@@ -1578,7 +1578,7 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
 name = "klats"
-version = "0.11.2"
+version = "0.11.3"
 dependencies = [
  "arboard",
  "dirs",
@@ -1602,7 +1602,7 @@ dependencies = [
 
 [[package]]
 name = "klats-core"
-version = "0.11.2"
+version = "0.11.3"
 dependencies = [
  "base64",
  "chrono",
@@ -1627,7 +1627,7 @@ dependencies = [
 
 [[package]]
 name = "klats-ui"
-version = "0.11.2"
+version = "0.11.3"
 dependencies = [
  "egui",
  "klats-core",

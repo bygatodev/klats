@@ -20,6 +20,7 @@
 - The password of a device and of `sudo` is typed in the Klats window, stays in memory and is never written to disk or shown to Claude. It is needed once, then Klats uses its own key. If you prefer, type it in a separate SSH window, then Klats does not see it
 - Values of secret fields and answers to password prompts are masked in the output and never written to disk. Very short ones, up to three characters, are not masked in the output
 - A fake update: the installer is checked against an Ed25519 signature, older versions are refused. The private key is not on GitHub
+- A fake phone app: the computer passes `klats.apk` to the phone only if its size and SHA-256 match the signed list of the release and it carries the author's certificate. The phone checks the package, the certificate and the version again, and Android asks you before installing. The phone starts this only after you press Update
 
 ## What it does not protect against
 

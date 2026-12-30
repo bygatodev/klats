@@ -1,5 +1,12 @@
 # Changes
 
+## 0.11.3
+
+- The phone app updates with a button. Klats on the computer downloads `klats.apk`, checks it against the signed list of the release and the author's certificate, and passes it to the phone. The phone checks it once more, and Android asks you before installing
+- It works from the next release on: 0.11.2 on the phone does not have the button yet and opens the browser as before. The browser also stays for a computer that is off or has an older Klats
+- One signature covers all files of a release: `Klats-files.sig`
+- The daily check for a new version also works while the window is hidden next to the clock. Before it could wait until something moved in the window
+
 ## 0.11.2
 
 - The phone app tells you about a new version. It learns about it from Klats on the computer, a button opens the download, and Android accepts only an update signed with the same key

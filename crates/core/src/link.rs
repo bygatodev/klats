@@ -54,13 +54,24 @@ impl ClientCertVerifier for Any {
     fn verify_tls13_signature(&self, m: &[u8], c: &CertificateDer<'_>, d: &DigitallySignedStruct) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> { rustls::crypto::verify_tls13_signature(m, c, d, &self.0.signature_verification_algorithms) }
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> { vec![SignatureScheme::ECDSA_NISTP256_SHA256] }
 }
+/// Застосунок для телефона: завантажений з GitHub і вже перевірений.
+pub struct Phoned { pub version: String, pub apk: Vec<u8> }
+/// Завантажує й перевіряє застосунок, повідомляє частку від 0 до 1. Помилка: коротке слово, яке телефон пояснить своєю мовою.
+pub type Bring = Box<dyn Fn(&mut dyn FnMut(f32)) -> Result<Phoned, &'static str> + Send + Sync>;
+#[derive(Clone, Default)]
+enum Fresh { #[default] None, Loading(u32), Ready(Arc<Phoned>, Instant), Failed(&'static str) }
+/// Частина застосунку в одному повідомленні. Телефон просить їх по черзі, тож повільна мережа нічого не накопичує.
+const PART: usize = 64 * 1024;
+/// Скільки пам'ятаємо завантажене: другий телефон або обрив не змушують качати знову.
+const KEPT: Duration = Duration::from_secs(600);
 struct Ticket { token: Vec<u8>, at: Instant, tries: u8 }
 /// Завдання черги, спільні для вікна й телефона: другого запуску того самого завдання бути не може.
 pub struct Hub { /// Найновіша версія, яку вікно знайшло на GitHub: телефон сам туди не звертається.
-    pub latest: Mutex<String>, pub store: Mutex<Option<Store>>, pub lives: Mutex<HashMap<String, Shared>>, via: Via, wake: Wake, on_add: Box<dyn Fn(&Shared) + Send + Sync>, on_event: Box<dyn Fn(Happened) + Send + Sync>, ticket: Mutex<Option<Ticket>>, on: AtomicBool, gen: AtomicUsize, crowd: Mutex<HashMap<IpAddr, usize>>, cache: Mutex<crate::store::Cache>, near: Mutex<HashMap<String, usize>>, port: AtomicUsize }
+    pub latest: Mutex<String>, /// Звідки взяти застосунок для телефона. Немає: телефон пропонує браузер.
+    pub bring: std::sync::OnceLock<Bring>, fresh: Mutex<Fresh>, pub store: Mutex<Option<Store>>, pub lives: Mutex<HashMap<String, Shared>>, via: Via, wake: Wake, on_add: Box<dyn Fn(&Shared) + Send + Sync>, on_event: Box<dyn Fn(Happened) + Send + Sync>, ticket: Mutex<Option<Ticket>>, on: AtomicBool, gen: AtomicUsize, crowd: Mutex<HashMap<IpAddr, usize>>, cache: Mutex<crate::store::Cache>, near: Mutex<HashMap<String, usize>>, port: AtomicUsize }
 pub enum Happened { Paired(String), Ran(String, String), Moved }
 impl Hub {
-    pub fn new(store: Option<Store>, via: Via, wake: Wake, on_add: impl Fn(&Shared) + Send + Sync + 'static, on_event: impl Fn(Happened) + Send + Sync + 'static) -> Arc<Self> { Arc::new(Hub { latest: Default::default(), store: Mutex::new(store), lives: Default::default(), via, wake, on_add: Box::new(on_add), on_event: Box::new(on_event), ticket: Mutex::new(None), on: AtomicBool::new(false), gen: AtomicUsize::new(0), crowd: Default::default(), cache: Default::default(), near: Default::default(), port: AtomicUsize::new(0) }) }
+    pub fn new(store: Option<Store>, via: Via, wake: Wake, on_add: impl Fn(&Shared) + Send + Sync + 'static, on_event: impl Fn(Happened) + Send + Sync + 'static) -> Arc<Self> { Arc::new(Hub { latest: Default::default(), bring: Default::default(), fresh: Default::default(), store: Mutex::new(store), lives: Default::default(), via, wake, on_add: Box::new(on_add), on_event: Box::new(on_event), ticket: Mutex::new(None), on: AtomicBool::new(false), gen: AtomicUsize::new(0), crowd: Default::default(), cache: Default::default(), near: Default::default(), port: AtomicUsize::new(0) }) }
     /// Живе завдання для запису черги. Замінене Claude починається наново, як і у вікні. Другим: чи було замінено.
     pub fn live(&self, e: &Entry) -> Option<(Shared, bool)> {
         let t = e.task.as_ref().ok()?; let st = self.store.lock().unwrap().clone()?; let mut m = self.lives.lock().unwrap(); let mut had = false;
@@ -127,13 +138,30 @@ impl Hub {
         }
         phones().into_iter().find(|p| p.cert == cert).ok_or("unknown")
     }
-    fn talk(&self, w: &mut Wire, phone: &Phone, g: usize) -> Res<()> {
-        let nonce = crate::random()?; w.send(&json!({ "t": "hello", "pc": machine_name(), "version": env!("CARGO_PKG_VERSION"), "nonce": nonce, "addrs": homes(), "port": self.port() }))?;
+    /// Починає завантаження, якщо воно ще не йде. Водночас іде лише одне, скільки б телефонів не просило.
+    fn load(self: &Arc<Self>) {
+        let mut f = self.fresh.lock().unwrap(); match &*f { Fresh::Loading(_) => return, Fresh::Ready(_, t) if t.elapsed() < KEPT => return, _ => {} } *f = Fresh::Loading(0); drop(f);
+        let me = self.clone(); std::thread::spawn(move || {
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| me.bring.get().ok_or("net")?(&mut |p| *me.fresh.lock().unwrap() = Fresh::Loading((p.clamp(0.0, 1.0) * 100.0) as u32)))).unwrap_or(Err("file"));
+            *me.fresh.lock().unwrap() = match r { Ok(a) => Fresh::Ready(Arc::new(a), Instant::now()), Err(e) => Fresh::Failed(e) };
+        });
+    }
+    fn talk(self: &Arc<Self>, w: &mut Wire, phone: &Phone, g: usize) -> Res<()> {
+        let nonce = crate::random()?; w.send(&json!({ "t": "hello", "pc": machine_name(), "version": env!("CARGO_PKG_VERSION"), "nonce": nonce, "addrs": homes(), "port": self.port(), "app": self.bring.get().is_some() }))?;
         let mut told = String::new();
+        // Оновлення застосунку: версія телефона, поки він чекає; останній названий відсоток; те, що передаємо.
+        let (mut have, mut said, mut give) = (None::<[u32; 3]>, None::<u32>, None::<Arc<Phoned>>);
         let (mut list, mut open, mut last, mut count, mut looked, mut beat) = (String::new(), None::<String>, String::new(), 0u64, None::<Instant>, Instant::now());
         loop {
             if !self.alive(g) { return Ok(()); }
-            if let Some(v) = w.read(MOST)? {
+            let got = w.read(MOST)?;
+            if let Some(v) = got.as_ref().filter(|v| v["t"] == "app") {
+                if let Some(at) = v["at"].as_u64() {
+                    let r = give.as_ref().and_then(|a| { let at = usize::try_from(at).ok()?; let b = a.apk.get(at..)?; (!b.is_empty()).then(|| json!({ "t": "app", "st": "part", "at": at, "data": B64.encode(&b[..b.len().min(PART)]) })) });
+                    w.send(&r.unwrap_or_else(|| json!({ "t": "app", "st": "no", "why": "file" })))?;
+                } else if self.bring.get().is_none() { w.send(&json!({ "t": "app", "st": "no", "why": "net" }))?; }
+                else { (have, said, give) = (Some(v["have"].as_str().and_then(crate::number).unwrap_or_default()), None, None); self.load(); }
+            } else if let Some(v) = got {
                 let id = v["id"].as_str().unwrap_or("").to_string(); let mut ack = |r: Result<(), String>| w.send(&json!({ "t": "ack", "n": v["n"], "ok": r.is_ok(), "why": r.err().unwrap_or_default() }));
                 match v["t"].as_str().unwrap_or("") {
                     "ping" => w.send(&json!({ "t": "pong" }))?,
@@ -146,6 +174,16 @@ impl Hub {
                     _ => {}
                 }
                 looked = None;
+            }
+            if let Some(h) = have {
+                let f = self.fresh.lock().unwrap().clone(); match f {
+                    Fresh::Loading(p) => if said != Some(p) { said = Some(p); w.send(&json!({ "t": "app", "st": "load", "p": p }))?; },
+                    // Телефон уже має таку саму або новішу версію.
+                    Fresh::Ready(a, _) if crate::number(&a.version) <= Some(h) => { have = None; w.send(&json!({ "t": "app", "st": "no", "why": "latest" }))?; }
+                    Fresh::Ready(a, _) => { have = None; w.send(&json!({ "t": "app", "st": "start", "v": a.version, "size": a.apk.len(), "sha": hex(&sha(&a.apk)) }))?; give = Some(a); }
+                    Fresh::Failed(e) => { have = None; w.send(&json!({ "t": "app", "st": "no", "why": e }))?; }
+                    Fresh::None => have = None,
+                }
             }
             if looked.is_none_or(|t| t.elapsed() > Duration::from_millis(600)) {
                 looked = Some(Instant::now());

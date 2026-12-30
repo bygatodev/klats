@@ -124,11 +124,21 @@ public final class Main extends Activity {
     private void draw() { drawn.clear(); body = ""; spots.clear(); fields.clear(); picks.clear(); unfold.clear(); page.removeAllViews(); top.removeAllViews(); top.setVisibility(screen.equals("task") ? View.VISIBLE : View.GONE); power.setVisibility(View.GONE); home.setVisibility(screen.equals("list") ? View.GONE : View.VISIBLE); bottom.removeAllViews(); bottom.setVisibility(View.GONE); gear.setVisibility(screen.equals("list") ? View.VISIBLE : View.GONE); refresh(); }
     /** Повністю вимикає: зв'язок закрито, сповіщень немає, доки вікно не відкриють знову. */
     private void off() { ask(getString(R.string.off_q), getString(R.string.off_text)).setNegativeButton(R.string.no, null).setPositiveButton(R.string.off, (d, w) -> { if (link != null) { link.look(""); link = null; id = ""; } App.me.quit(); finishAndRemoveTask(); }).show(); }
-    /** Застосунок сам нічого не завантажує й не ставить: це робить браузер, а підпис перевіряє Android. */
+    /** Нова версія. Її передає комп'ютер, а якщо він цього не вміє або не на зв'язку, лишається браузер. Ставить Android, лише за згодою людини. */
     private void newCard(boolean later) {
-        String v = App.me.newer(); if (v.isEmpty() || later && App.me.prefs().getString("later", "").equals(v)) return;
-        LinearLayout c = card(page); c.addView(text(getString(R.string.new_ver, v), 15.5f, TEXT, true)); say(c, getString(R.string.new_how), 13.5f, DIM, 3);
-        Button get = btn(getString(R.string.new_get), 0, () -> open(App.PAGE + "/download/klats.apk")); if (later) pair2(c, btn(getString(R.string.new_later), 2, () -> { App.me.prefs().edit().putString("later", v).apply(); refresh(); }), get); else pair2(c, btn(getString(R.string.new_what), 2, () -> open(App.PAGE)), get);
+        String v = App.me.newer(); Renew r = App.me.renew; String st = r.state(); if (v.isEmpty() || later && st.isEmpty() && App.me.prefs().getString("later", "").equals(v)) return;
+        LinearLayout c = card(page); c.addView(text(getString(R.string.new_ver, v), 15.5f, TEXT, true)); Runnable web = () -> open(App.PAGE + "/download/klats.apk"); Link l = r.giver(v);
+        if (r.busy()) { say(c, st.equals("load") ? getString(R.string.new_load, r.part()) : st.equals("get") ? getString(R.string.new_part, r.part()) : getString(R.string.new_check), 13.5f, DIM, 3); add(c, new Bar(this, st.equals("check") ? 1 : r.part() / 100f, BLUE), 8); return; }
+        if (st.equals("wait")) { say(c, getString(R.string.new_wait), 13.5f, DIM, 3); add(c, btn(getString(R.string.new_show), 0, () -> r.show(this)), 8); return; }
+        if (st.equals("bad")) { say(c, whyNot(r.why()), 13.5f, GOLD, 3); if (l == null) add(c, btn(getString(R.string.new_web), 0, web), 8); else pair2(c, btn(getString(R.string.new_web), 2, web), btn(getString(R.string.again), 0, () -> renew(l))); return; }
+        say(c, getString(l == null ? R.string.new_how : R.string.new_pc), 13.5f, DIM, 3); Button get = l == null ? btn(getString(R.string.new_get), 0, web) : btn(getString(R.string.new_put), 0, () -> renew(l));
+        if (later) pair2(c, btn(getString(R.string.new_later), 2, () -> { App.me.prefs().edit().putString("later", v).apply(); refresh(); }), get); else pair2(c, btn(getString(R.string.new_what), 2, () -> open(App.PAGE)), get);
+    }
+    private String whyNot(String s) { switch (s) { case "far": return getString(R.string.n_far); case "net": return getString(R.string.n_net); case "release": return getString(R.string.n_release); case "sign": return getString(R.string.n_sign); case "latest": return getString(R.string.n_latest); case "room": return getString(R.string.n_room); case "put": return getString(R.string.n_put); default: return getString(R.string.n_file); } }
+    /** Дозвіл ставити застосунки Android дає окремо. Питаємо до завантаження, щоб не качати дарма. */
+    private void renew(Link l) {
+        if (getPackageManager().canRequestPackageInstalls()) { App.me.renew.start(l); return; }
+        ask(getString(R.string.new_allow), getString(R.string.new_allow_text)).setNegativeButton(R.string.no, null).setNeutralButton(R.string.new_web, (d, w) -> open(App.PAGE + "/download/klats.apk")).setPositiveButton(R.string.new_allow_go, (d, w) -> { try { startActivityForResult(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName())), 3); } catch (ActivityNotFoundException e) { toast(getString(R.string.n_put)); } }).show();
     }
     private void open(String u) { try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(u))); } catch (ActivityNotFoundException e) { toast(getString(R.string.no_browser)); } }
     private void backCard() { if (App.me.back()) return; LinearLayout c = card(page); say(c, getString(R.string.back_off), 13.5f, DIM, 0); add(c, btn(getString(R.string.back_on), 1, () -> App.me.back(true)), 8); }
@@ -159,7 +169,7 @@ public final class Main extends Activity {
     private void scan() { if (checkSelfPermission("android.permission.CAMERA") == PackageManager.PERMISSION_GRANTED) startActivityForResult(new Intent(this, Scan.class), 1); else requestPermissions(new String[]{"android.permission.CAMERA"}, 1); }
     private void paste() { ClipData d = getSystemService(ClipboardManager.class).getPrimaryClip(); CharSequence s = d == null || d.getItemCount() == 0 ? null : d.getItemAt(0).getText(); if (s != null && s.toString().trim().startsWith("klats://pair?")) pair(s.toString().trim()); else toast(getString(R.string.no_paste)); }
     @Override public void onRequestPermissionsResult(int c, String[] p, int[] g) { if (c == 1) { if (g.length > 0 && g[0] == PackageManager.PERMISSION_GRANTED) scan(); else toast(getString(R.string.no_camera)); } }
-    @Override protected void onActivityResult(int c, int r, Intent i) { if (c == 1) { if (r == RESULT_OK && i != null) pair(i.getStringExtra("code")); else if (r == RESULT_FIRST_USER) toast(getString(R.string.no_camera)); } }
+    @Override protected void onActivityResult(int c, int r, Intent i) { if (c == 3 && getPackageManager().canRequestPackageInstalls()) { Link l = App.me.renew.giver(App.me.newer()); if (l != null) App.me.renew.start(l); } if (c == 1) { if (r == RESULT_OK && i != null) pair(i.getStringExtra("code")); else if (r == RESULT_FIRST_USER) toast(getString(R.string.no_camera)); } }
     private AlertDialog.Builder ask(String t, String m) { return new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert).setTitle(t).setMessage(m); }
     private void pair(String s) {
         try {

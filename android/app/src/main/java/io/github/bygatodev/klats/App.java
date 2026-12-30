@@ -70,11 +70,13 @@ public final class App extends Application {
     static final String PAGE = "https://github.com/bygatodev/klats/releases/latest";
     static final Pattern VERSION = Pattern.compile("(\\d{1,4})\\.(\\d{1,4})\\.(\\d{1,4})");
     /** Номер версії або -1, якщо це не версія: рядок приходить з комп'ютера й далі йде на екран. */
-    private static long number(String s) { Matcher m = VERSION.matcher(s); return m.matches() ? (Long.parseLong(m.group(1)) * 10_000 + Long.parseLong(m.group(2))) * 10_000 + Long.parseLong(m.group(3)) : -1; }
+    static long number(String s) { Matcher m = VERSION.matcher(s); return m.matches() ? (Long.parseLong(m.group(1)) * 10_000 + Long.parseLong(m.group(2))) * 10_000 + Long.parseLong(m.group(3)) : -1; }
+    /** Власна версія, без позначки пробної збірки. */
+    String mine() { try { return getPackageManager().getPackageInfo(getPackageName(), 0).versionName.replaceFirst("-.*", ""); } catch (PackageManager.NameNotFoundException e) { return ""; } }
+    final Renew renew = new Renew();
     /** Новіша версія, про яку знає котрийсь із комп'ютерів; порожньо, якщо ця найновіша. */
     String newer() {
-        String mine = "", best = ""; try { mine = getPackageManager().getPackageInfo(getPackageName(), 0).versionName.replaceFirst("-.*", ""); } catch (PackageManager.NameNotFoundException e) { /* себе завжди знайдемо */ }
-        long top = number(mine); for (Link l : links) for (String s : new String[]{l.pc.optString("v"), l.pc.optString("new")}) if (number(s) > top) { top = number(s); best = s; } return best;
+        String best = ""; long top = number(mine()); for (Link l : links) for (String s : new String[]{l.pc.optString("v"), l.pc.optString("new")}) if (number(s) > top) { top = number(s); best = s; } return best;
     }
     SharedPreferences prefs() { return getSharedPreferences("klats", MODE_PRIVATE); }
     List<JSONObject> pcs() {

@@ -21,6 +21,8 @@ final class Link {
     final JSONObject pc;
     private final String token;
     private volatile boolean alive = true, paired, resting;
+    /** Чи вміє цей комп'ютер передати оновлення застосунку: старіші за 0.11.3 не вміють. */
+    volatile boolean gives;
     volatile boolean on; volatile String trouble = "", nonce = "";
     volatile JSONArray tasks = new JSONArray(); volatile JSONObject task; volatile String open = "";
     private long count; private volatile OutputStream out; private volatile SSLSocket sock;
@@ -50,7 +52,7 @@ final class Link {
             try { SSLSocket s = connect(); if (s != null) { sock = s; if (resting || !alive) continue; talk(s); } else if (trouble.isEmpty()) trouble = "far"; }
             catch (Refused e) { trouble = e.getMessage(); if (!paired) alive = false; }
             catch (Exception e) { if (!"unknown".equals(trouble)) trouble = "far"; }
-            finally { boolean was = on; on = false; task = null; quiet(sock); sock = null; out = null; for (Integer k : new ArrayList<>(wait.keySet())) { Done d = wait.remove(k); if (d != null) App.me.main.post(() -> d.done(false, "far")); } if (was) App.me.main.post(() -> Keep.lost(this)); }
+            finally { boolean was = on; on = gives = false; App.me.renew.lost(this); task = null; quiet(sock); sock = null; out = null; for (Integer k : new ArrayList<>(wait.keySet())) { Done d = wait.remove(k); if (d != null) App.me.main.post(() -> d.done(false, "far")); } if (was) App.me.main.post(() -> Keep.lost(this)); }
             App.me.changed(); if (!alive) break;
             if (System.currentTimeMillis() - t > 20_000) n = 0;
             synchronized (nap) { if (!poked) try { nap.wait(rest[Math.min(n, rest.length - 1)] * 1000L); } catch (InterruptedException e) { return; } if (poked) n = 0; else n++; poked = false; }
@@ -109,12 +111,13 @@ final class Link {
             switch (v.optString("t")) {
                 case "no": throw new Refused(v.optString("why"));
                 case "hello":
-                    s.setSoTimeout(130_000); nonce = v.getString("nonce"); count = 0; pc.put("n", v.optString("pc")); pc.put("a", v.optJSONArray("addrs")); pc.put("p", v.optInt("port", pc.optInt("p"))); pc.put("v", v.optString("version")); pc.remove("new"); paired = true; on = true; trouble = ""; App.me.save(); App.me.changed(); App.me.main.post(Keep::fresh);
+                    s.setSoTimeout(130_000); nonce = v.getString("nonce"); count = 0; pc.put("n", v.optString("pc")); pc.put("a", v.optJSONArray("addrs")); pc.put("p", v.optInt("port", pc.optInt("p"))); pc.put("v", v.optString("version")); pc.remove("new"); gives = v.optBoolean("app"); paired = true; on = true; trouble = ""; App.me.save(); App.me.changed(); App.me.main.post(Keep::fresh);
                     if (!open.isEmpty()) write(new JSONObject().put("t", "open").put("id", open)); break;
                 case "tasks": JSONArray was = tasks; tasks = v.getJSONArray("tasks"); App.me.main.post(() -> Keep.tasks(this, was)); App.me.changed(); break;
                 case "new": pc.put("new", v.optString("v")); App.me.save(); App.me.main.post(Keep::fresh); App.me.changed(); break;
                 case "task": if (v.optString("id").equals(open)) { task = v; App.me.changed(); } break;
                 case "gone": if (v.optString("id").equals(open)) { task = v; App.me.changed(); } break;
+                case "app": App.me.renew.heard(this, v); break;
                 case "ping": post(new JSONObject().put("t", "pong")); break;
                 case "ack": Done d = wait.remove(v.optInt("n", -1)); if (d != null) App.me.main.post(() -> d.done(v.optBoolean("ok"), v.optString("why"))); break;
                 default: break;
@@ -122,7 +125,7 @@ final class Link {
         }
     }
     private void write(JSONObject v) throws IOException { byte[] b = v.toString().getBytes(StandardCharsets.UTF_8); OutputStream o = out; if (o == null) throw new IOException("closed"); byte[] h = {(byte) (b.length >> 24), (byte) (b.length >> 16), (byte) (b.length >> 8), (byte) b.length}; synchronized (this) { o.write(join(h, b)); o.flush(); } }
-    private void post(JSONObject v) { try { send.execute(() -> { try { write(v); } catch (IOException e) { SSLSocket s = sock; quiet(s); } }); } catch (RejectedExecutionException e) { /* пару прибрано */ } }
+    void post(JSONObject v) { try { send.execute(() -> { try { write(v); } catch (IOException e) { SSLSocket s = sock; quiet(s); } }); } catch (RejectedExecutionException e) { /* пару прибрано */ } }
     void look(String id) { open = id; task = null; if (on) try { post(new JSONObject().put("t", "open").put("id", id)); } catch (JSONException e) { throw new IllegalStateException(e); } }
     void ask(JSONObject v, Done d) { int n = ++next; try { v.put("n", n); } catch (JSONException e) { throw new IllegalStateException(e); } if (!on) { d.done(false, "far"); return; } wait.put(n, d); post(v); }
     /** Дія, яку підписує ключ підтвердження. Перед викликом людина щойно приклала палець. */

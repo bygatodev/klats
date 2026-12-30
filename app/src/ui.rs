@@ -76,6 +76,16 @@ fn reveal(_ctx: &Context) {
 }
 type Shared = Arc<Mutex<Live>>;
 /// Рухає черги незалежно від вікна: воно може бути сховане.
+/// Питає GitHub про нову версію. Знайдене бачать і вікно, і телефон.
+fn seek_news(news: &Arc<Mutex<update::State>>, asked: &Mutex<Option<Instant>>, hub: &Arc<Hub>, wake: &Wake) {
+    { let mut n = news.lock().unwrap(); if !update::enabled() || matches!(*n, update::State::Checking | update::State::Loading(_) | update::State::Loaded(_)) { return; } *n = update::State::Checking; }
+    *asked.lock().unwrap() = Some(Instant::now()); let (n, wake, hub) = (news.clone(), wake.clone(), hub.clone());
+    std::thread::spawn(move || { let s = match update::check() { Ok(None) => update::State::Latest, Ok(Some(i)) => { *hub.latest.lock().unwrap() = i.version.clone(); update::State::Ready(i) } Err(e) => update::State::Failed(e) }; *n.lock().unwrap() = s; wake(); });
+}
+/// Раз на добу, перший раз за хвилину після запуску. Окремо від вікна: сховане вікно не малюється й нічого б не перевірило.
+fn daily(news: Arc<Mutex<update::State>>, asked: Arc<Mutex<Option<Instant>>>, hub: Arc<Hub>, wake: Wake) {
+    std::thread::spawn(move || { std::thread::sleep(Duration::from_secs(60)); loop { let due = asked.lock().unwrap().is_none_or(|t| t.elapsed().as_secs() > 86_400); if due && Settings::load().updates { seek_news(&news, &asked, &hub, &wake); } std::thread::sleep(Duration::from_secs(30)); } });
+}
 fn drive(all: Arc<Mutex<Vec<Weak<Mutex<Live>>>>>, ctx: Context) {
     std::thread::spawn(move || loop {
         std::thread::sleep(Duration::from_millis(60));
@@ -111,7 +121,7 @@ enum Pick { Ask(Spot, usize, PathBuf), Root(PathBuf), Apk(PathBuf) }
 pub struct App {
     set: Settings, store: Result<Store, String>, lists: Arc<Mutex<Lists>>, kick: Sender<()>, seen: u64, view: View, tab: usize, sel: Option<Spot>,
     open: HashMap<Spot, Open>, draft: Draft, msg: Option<(bool, String, Instant)>, picked: (Sender<Pick>, Receiver<Pick>), known: Option<Vec<String>>, closing: bool, erase: Option<Spot>, wake: Wake, peek: bool, all: Arc<Mutex<Vec<Weak<Mutex<Live>>>>>, ends: u64, quit: bool, find: String, aim: bool, guide: bool, prefill: HashMap<String, Vec<String>>, auto: bool, unseen: Vec<String>, came: HashMap<String, Instant>, marks: HashSet<String>, wipe: bool, zoomed: f32, grown: Option<Instant>, wheel: f32, room: Arc<Mutex<Option<Room>>>, room_at: Option<Instant>, clear: Option<bool>, asked: Option<SystemTime>,
-    news: Arc<Mutex<update::State>>, asked_news: Option<Instant>, born: Instant,
+    news: Arc<Mutex<update::State>>, asked_news: Arc<Mutex<Option<Instant>>>,
     hub: Arc<Hub>, code: Option<String>, wiring: bool, fall: more::Dropped, close: HashMap<String, bool>, last: HashMap<String, String>, asked_near: Option<Instant>, hunted: (String, Arc<Mutex<HashSet<String>>>),
     wired: Vec<Gadget>, hits: Vec<Hit>, sought: Option<f32>, cam: Cam, reminds: Vec<Remind>, phones: Option<Vec<Phone>>, devices: Vec<Device>, form: Option<Form>, told: HashMap<String, (bool, String)>, drop: Option<String>, heard: (Sender<Heard>, Receiver<Heard>),
 }
@@ -225,19 +235,17 @@ impl App {
         #[cfg(not(windows))] let auto = crate::lin::autostart();
         let heard = channel(); let wake: Wake = { let c = ctx.clone(); Arc::new(move || c.request_repaint()) };
         let hub = { let (all, tx, w) = (all.clone(), Mutex::new(heard.0.clone()), wake.clone()); Hub::new(store.clone().ok(), Via::Window, wake, move |l| all.lock().unwrap().push(Arc::downgrade(l)), move |h| { let _ = tx.lock().unwrap().send(Heard::Link(h)); w(); }) };
+        if update::enabled() { let _ = hub.bring.set(Box::new(|p| update::phone(p))); }
         let last = std::fs::read(config_dir().join("near.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        let mut a = App { hub, code: None, wiring: false, fall: Default::default(), close: HashMap::new(), last, asked_near: None, hunted: Default::default(), news: Arc::new(Mutex::new(update::State::Idle)), asked_news: None, born: Instant::now(), all, ends: 0, quit: false, find: String::new(), aim: false, guide: false, prefill: HashMap::new(), auto, unseen: vec![], came: HashMap::new(), marks: HashSet::new(), wipe: false, zoomed: 0.0, grown: None, wheel: 1.0, room: Default::default(), room_at: None, clear: None, asked: None, wired: vec![], hits: vec![], sought: None, cam: Cam::default(), reminds: remind::load(), phones: None, devices: vec![], form: None, told: HashMap::new(), drop: None, heard, kick: watch(set.root.clone(), lists.clone(), cc.egui_ctx.clone()), store, set, lists, seen: 0, view: View::Task, tab: 0, sel: None, open: HashMap::new(), draft: Draft::default(), msg: None, picked: channel(), known: None, closing: false, erase: None, peek: false, wake: Arc::new(move || ctx.request_repaint()) };
+        let mut a = App { hub, code: None, wiring: false, fall: Default::default(), close: HashMap::new(), last, asked_near: None, hunted: Default::default(), news: Arc::new(Mutex::new(update::State::Idle)), asked_news: Default::default(), all, ends: 0, quit: false, find: String::new(), aim: false, guide: false, prefill: HashMap::new(), auto, unseen: vec![], came: HashMap::new(), marks: HashSet::new(), wipe: false, zoomed: 0.0, grown: None, wheel: 1.0, room: Default::default(), room_at: None, clear: None, asked: None, wired: vec![], hits: vec![], sought: None, cam: Cam::default(), reminds: remind::load(), phones: None, devices: vec![], form: None, told: HashMap::new(), drop: None, heard, kick: watch(set.root.clone(), lists.clone(), cc.egui_ctx.clone()), store, set, lists, seen: 0, view: View::Task, tab: 0, sel: None, open: HashMap::new(), draft: Draft::default(), msg: None, picked: channel(), known: None, closing: false, erase: None, peek: false, wake: Arc::new(move || ctx.request_repaint()) };
+        if update::enabled() { daily(a.news.clone(), a.asked_news.clone(), a.hub.clone(), a.wake.clone()); }
         a.reload(); if a.set.phone { let r = a.hub.start(klats_core::link::PORT); a.check(r); }
         let v = env!("CARGO_PKG_VERSION"); if a.set.ver != v { if !a.set.ver.is_empty() { a.say(false, tf("Клац оновлено до версії {}.", &[&v])); } a.set.ver = v.into(); let r = a.set.save(); a.check(r); }
         a
     }
     fn say(&mut self, bad: bool, s: impl Into<String>) { self.msg = Some((bad, s.into(), Instant::now())); }
     fn check<T>(&mut self, r: Result<T, String>) -> Option<T> { match r { Ok(v) => Some(v), Err(e) => { self.say(true, msg(&e)); None } } }
-    fn look(&mut self) {
-        if !update::enabled() || matches!(*self.news.lock().unwrap(), update::State::Checking | update::State::Loading(_)) { return; }
-        self.asked_news = Some(Instant::now()); *self.news.lock().unwrap() = update::State::Checking; let (n, wake, hub) = (self.news.clone(), self.wake.clone(), self.hub.clone());
-        std::thread::spawn(move || { let s = match update::check() { Ok(None) => update::State::Latest, Ok(Some(i)) => { *hub.latest.lock().unwrap() = i.version.clone(); update::State::Ready(i) } Err(e) => update::State::Failed(e) }; *n.lock().unwrap() = s; wake(); });
-    }
+    fn look(&self) { seek_news(&self.news, &self.asked_news, &self.hub, &self.wake); }
     /// Ставить нову версію: лише після натискання, і коли нічого не виконується.
     fn renew(&mut self) {
         let update::State::Ready(i) = self.news.lock().unwrap().clone() else { return };
@@ -1113,7 +1121,6 @@ impl eframe::App for App {
             }
         } }
         if self.busy() { ctx.request_repaint_after(Duration::from_millis(200)); }
-        if self.set.updates && self.asked_news.map_or(self.born.elapsed().as_secs() > 60, |t| t.elapsed().as_secs() > 86_400) { self.look(); }
         let got = if let update::State::Loaded(p) = &*self.news.lock().unwrap() { Some(p.clone()) } else { None };
         if let Some(p) = got.filter(|_| !self.busy()) {
             if update::launch(&p) { self.quit = true; ctx.send_viewport_cmd(ViewportCommand::Close); *self.news.lock().unwrap() = update::State::Idle; } else { *self.news.lock().unwrap() = update::State::Failed("Не вдалося запустити встановлення оновлення"); }

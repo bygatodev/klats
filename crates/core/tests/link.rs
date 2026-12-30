@@ -50,7 +50,7 @@ fn approves_only_what_was_seen() {
     // Чужий комп'ютер на тій самій адресі, телефон без сертифіката, незнайомий телефон, хибний код.
     assert!(!Phone::dial(port, &[0; 32], Some(&me)).send(json!({}))); { let mut p = Phone::dial(port, &pin, None); p.send(hello(&evil, &code)); assert!(p.get().is_none()); }
     assert_eq!(Phone::dial(port, &pin, Some(&evil)).hi(json!({ "hi": 1 }))["why"], "unknown"); assert_eq!(Phone::dial(port, &pin, Some(&evil)).hi(hello(&evil, "AAAA"))["why"], "code");
-    let mut p = Phone::dial(port, &pin, Some(&me)); let v = p.hi(hello(&me, &code)); assert_eq!(v["t"], "hello", "{v}"); assert_eq!(link::phones()[0].name, "Pixel 4");
+    let mut p = Phone::dial(port, &pin, Some(&me)); let v = p.hi(hello(&me, &code)); assert_eq!(v["t"], "hello", "{v}"); assert_eq!(v["app"], false); assert_eq!(link::phones()[0].name, "Pixel 4");
     // Той самий код удруге не діє, а п'ять хибних спроб гасять і новий.
     assert_eq!(Phone::dial(port, &pin, Some(&evil)).hi(hello(&evil, &code))["why"], "code"); let u2 = field(&hub.invite().unwrap(), "t"); for _ in 0..5 { Phone::dial(port, &pin, Some(&evil)).hi(hello(&evil, "BBBB")); } assert_eq!(Phone::dial(port, &pin, Some(&evil)).hi(hello(&evil, &u2))["why"], "code"); assert_eq!(link::phones().len(), 1);
 
@@ -85,6 +85,19 @@ fn approves_only_what_was_seen() {
     p.send(json!({ "t": "ping" })); p.until(|v| v["t"] == "pong");
     // Повільні з'єднання не тримають місця вічно, а телефон з тієї самої адреси знову заходить.
     let slow: Vec<_> = (0..12).filter_map(|_| TcpStream::connect(("127.0.0.1", port)).ok()).collect(); let t = Instant::now(); while t.elapsed().as_secs() < 11 { for mut c in &slow { let _ = c.write_all(&[0x16]); } std::thread::sleep(Duration::from_millis(150)); } let mut q = Phone::dial(port, &pin, Some(&me)); assert_eq!(q.hi(json!({ "hi": 1 }))["t"], "hello"); drop(q); drop(slow);
+    // Застосунок для телефона: без джерела відмова, з джерелом частини складаються в той самий файл, а завантаження одне на всіх.
+    let app = |v: &Value| v["t"] == "app"; let no = |v: &Value| { assert_eq!(v["st"], "no", "{v}"); v["why"].as_str().unwrap().to_string() };
+    p.send(json!({ "t": "app", "have": "0.0.1" })); assert_eq!(no(&p.until(app)), "net"); p.send(json!({ "t": "app", "at": 0 })); assert_eq!(no(&p.until(app)), "file");
+    let apk: Vec<u8> = (0..150_000u32).map(|i| (i * 7 % 251) as u8).collect(); let (a2, times) = (apk.clone(), Arc::new(Mutex::new(0))); let t2 = times.clone();
+    let _ = hub.bring.set(Box::new(move |step| { let n = { let mut g = t2.lock().unwrap(); *g += 1; *g }; if n == 1 { return Err("sign"); } if n == 2 { panic!("збій завантаження"); } step(0.5); std::thread::sleep(Duration::from_millis(1500)); Ok(link::Phoned { version: "9.9.9".into(), apk: a2.clone() }) }));
+    p.send(json!({ "t": "app", "have": "0.0.1" })); assert_eq!(no(&p.until(|v| app(v) && v["st"] != "load")), "sign"); p.send(json!({ "t": "app", "have": "0.0.1" })); assert_eq!(no(&p.until(|v| app(v) && v["st"] != "load")), "file");
+    let mut two = Phone::dial(port, &pin, Some(&me)); assert_eq!(two.hi(json!({ "hi": 1 }))["app"], true); p.send(json!({ "t": "app", "have": "0.0.1" })); two.send(json!({ "t": "app", "have": "9.9.8" })); assert_eq!(p.until(|v| app(v) && v["p"] == 50)["st"], "load");
+    for q in [&mut p, &mut two] {
+        let v = q.until(|v| app(v) && v["st"] != "load"); assert_eq!((v["st"].as_str(), v["v"].as_str(), v["size"].as_u64()), (Some("start"), Some("9.9.9"), Some(150_000)), "{v}"); let mut b = vec![];
+        while b.len() < apk.len() { q.send(json!({ "t": "app", "at": b.len() })); let v = q.until(app); assert_eq!((v["st"].as_str(), v["at"].as_u64()), (Some("part"), Some(b.len() as u64))); b.extend(B64.decode(v["data"].as_str().unwrap()).unwrap()); }
+        assert!(b == apk && v["sha"] == hex(&sha(&b))); for at in [json!(150_000), json!(u64::MAX)] { q.send(json!({ "t": "app", "at": at })); assert_eq!(no(&q.until(app)), "file"); }
+    }
+    assert_eq!(*times.lock().unwrap(), 3); for h in ["9.9.9", "10.0.0"] { p.send(json!({ "t": "app", "have": h })); assert_eq!(no(&p.until(app)), "latest"); } drop(two);
     // Прибраний телефон від'єднується одразу й більше не заходить.
     link::forget(&hex(&sha(&me.cert))).unwrap(); p.until(|v| v["t"] == "no"); std::thread::sleep(Duration::from_secs(1)); assert_eq!(Phone::dial(port, &pin, Some(&me)).hi(json!({ "hi": 1 }))["why"], "unknown");
     // Вимкнули й одразу ввімкнули: порт і пошук у мережі працюють далі.
